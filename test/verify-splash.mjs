@@ -44,7 +44,7 @@ for (const key of Object.keys(manifest)) {
   assert.ok(ALLOWED_PLUGIN_FIELDS.has(key), `Unexpected plugin.json field: ${key}`);
 }
 assert.equal(manifest.name, 'antigravity-periodic-splash');
-assert.equal(manifest.version, '1.1.0');
+assert.equal(manifest.version, '1.1.1');
 assert.equal(manifest.homepage, 'https://github.com/Shimoxi2008/antigravity-periodic-splash');
 assert.equal(manifest.repository, 'https://github.com/Shimoxi2008/antigravity-periodic-splash');
 assert.ok(fs.existsSync(path.join(ROOT, manifest.logo)));
@@ -71,6 +71,25 @@ assert.equal(parsedCfg.holdDuration, 0.15);
 const indexHtmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 assert.ok(indexHtmlSrc.includes("params.get('sid')"), 'index.html must read ?sid= token');
 assert.ok(indexHtmlSrc.includes('__SPLASH_DONE__ ['), 'index.html must tag __SPLASH_DONE__ with sid');
+assert.ok(indexHtmlSrc.includes('id="skip-btn"'), 'index.html must include skip button');
+assert.ok(indexHtmlSrc.includes('ESC 退出'), 'index.html skip button must label ESC 退出');
+assert.ok(indexHtmlSrc.includes('ResizeObserver'), 'index.html must observe viewport size dynamically');
+assert.ok(indexHtmlSrc.includes('window.close()'), 'index.html must call window.close() on finish');
+assert.ok(indexHtmlSrc.includes('assets/logo.svg'), 'index.html must declare official logo favicon');
+
+const launcherPs1Src = fs.readFileSync(path.join(ROOT, 'launch-antigravity.ps1'), 'utf8');
+for (const token of ['WS_EX_TOOLWINDOW', 'WS_EX_APPWINDOW', 'ConfigureSeamlessOverlay', 'GetAsyncKeyState', 'AttachThreadInput']) {
+  assert.ok(launcherPs1Src.includes(token), `launch-antigravity.ps1 must include ${token}`);
+}
+if (process.platform === 'win32') {
+  const dryPs = JSON.parse(execFileSync(
+    'powershell.exe',
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'launch-antigravity.ps1'), '-OverlayOnly', '-DryRun'],
+    { encoding: 'utf8' },
+  ));
+  assert.equal(dryPs.allowSkip, true, 'launcher DryRun must report allowSkip=true');
+  assert.equal(dryPs.hideFromTaskbar, true, 'launcher DryRun must report hideFromTaskbar=true');
+}
 
 const nowMs = 1_800_000_000_000;
 const freshHost = { running: true, pid: 1234, startUtcMs: nowMs - 4000, ageSec: 4 };

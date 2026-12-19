@@ -44,6 +44,22 @@ $items = @(
   'LICENSE'
 )
 
+function Sync-DirectoryInPlace {
+  param([string]$SourceDir, [string]$TargetDir)
+  if (-not (Test-Path -LiteralPath $TargetDir)) {
+    New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
+  }
+  $entries = Get-ChildItem -LiteralPath $SourceDir -Force
+  foreach ($entry in $entries) {
+    $dstEntry = Join-Path $TargetDir $entry.Name
+    if ($entry.PSIsContainer) {
+      Sync-DirectoryInPlace -SourceDir $entry.FullName -TargetDir $dstEntry
+    } else {
+      Copy-Item -LiteralPath $entry.FullName -Destination $dstEntry -Force
+    }
+  }
+}
+
 foreach ($item in $items) {
   $srcPath = Join-Path $PSScriptRoot $item
   if (-not (Test-Path -LiteralPath $srcPath)) { continue }
@@ -57,10 +73,8 @@ foreach ($item in $items) {
 
   $srcItem = Get-Item -LiteralPath $srcPath
   if ($srcItem.PSIsContainer) {
-    if (Test-Path -LiteralPath $dstPath) {
-      Remove-Item -LiteralPath $dstPath -Recurse -Force
-    }
-    Copy-Item -LiteralPath $srcPath -Destination $dstPath -Recurse -Force
+    # Sync file-by-file in-place so running sidecar cwd locks never break upgrades
+    Sync-DirectoryInPlace -SourceDir $srcPath -TargetDir $dstPath
   } else {
     Copy-Item -LiteralPath $srcPath -Destination $dstPath -Force
   }

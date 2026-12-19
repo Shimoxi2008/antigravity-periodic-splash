@@ -9,7 +9,7 @@ This skill manages the `antigravity-periodic-splash` plugin. All files live two 
 
 ## Architecture & Guarantees
 
-- **Native Sidecar Auto-Play (Default)**: `sidecars/splash/sidecar.json` registers a lightweight zero-dependency Node sidecar (`sidecars/splash/main.mjs`). Whenever this plugin is enabled, Antigravity automatically starts the sidecar on client launch. On each fresh launch (`autoPlayOnStart: true`), it overlays the borderless DPI-aware splash window over the exact live Antigravity window bounds, plays the `9.60s` sequence once per host PID/start timestamp, closes cleanly on `__SPLASH_DONE__`, and stays idle at 0% CPU until the client closes.
+- **Native Sidecar Auto-Play (Default)**: `sidecars/splash/sidecar.json` registers a lightweight zero-dependency Node sidecar (`sidecars/splash/main.mjs`). Whenever this plugin is enabled, Antigravity automatically starts the sidecar on client launch. On each fresh launch (`autoPlayOnStart: true`), it overlays a borderless, taskbar-hidden (`WS_EX_TOOLWINDOW`, zero extra taskbar/Alt-Tab icon) DPI-aware splash window continuously tracking the live Antigravity window bounds, plays the `9.60s` sequence once per host PID/start timestamp, exits immediately on `Esc` / `Space` / `Enter` / click / top-right `ESC 退出` pill (including Win32 `GetAsyncKeyState(VK_ESCAPE)` fallback when focus stayed on the host), closes cleanly on `__SPLASH_DONE__`, and stays idle at 0% CPU until the client closes.
 - **Optional Zero-Flash Shortcut Mode (Windows)**: `install-shortcut.ps1` backs up and updates Desktop / Start Menu shortcuts to invoke `launch-antigravity.vbs` before `Antigravity.exe` renders its first frame. Both modes share `splash-state.json` deduplication so the animation never plays twice.
 - **Non-invasive only**: Never modifies `Antigravity.exe` or files in the Antigravity installation directory, never alters `config.json`, and never injects CDP code into the host DOM.
 - **Window-adaptive (no forced fullscreen)**: Matches the live Antigravity window bounds via Per-Monitor DPI v2 + `DwmGetWindowAttribute` (or falls back to `%APPDATA%\Antigravity\window_state.json`). Inside the viewport, the `1440×810` logical stage scales isotropically so element cells stay square and the official Antigravity silhouette stays 1:1 proportional with zero clipping.
@@ -54,7 +54,7 @@ window.ANTIGRAVITY_PERIODIC_SPLASH_CONFIG = {
   autoPlayOnStart: true,  // true | false (auto-play on fresh client launch)
   sound: false,           // true | false (muted by default)
   speed: 1,               // 0.5 .. 2.0
-  allowSkip: true,        // click or Esc to skip
+  allowSkip: true,        // Esc / Space / Enter / click / top-right ESC 退出 pill
   logoFinish: 'official', // 'official' | 'gemini'
   holdDuration: 0.15      // quiet hold (seconds) after 9.60s before close
 };

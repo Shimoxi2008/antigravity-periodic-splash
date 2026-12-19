@@ -34,23 +34,36 @@ public struct PeriodicSplashRect {
 
 public static class PeriodicSplashWin32 {
   public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
-  public const uint SWP_NOMOVE = 0x0002;
   public const uint SWP_NOSIZE = 0x0001;
-  public const uint SWP_SHOWWINDOW = 0x0040;
+  public const uint SWP_NOMOVE = 0x0002;
+  public const uint SWP_NOACTIVATE = 0x0010;
   public const uint SWP_FRAMECHANGED = 0x0020;
+  public const uint SWP_SHOWWINDOW = 0x0040;
+  public const int SW_HIDE = 0;
   public const int SW_SHOWMAXIMIZED = 3;
+  public const int SW_SHOW = 5;
   public const int SW_RESTORE = 9;
   public const int GWL_STYLE = -16;
+  public const int GWL_EXSTYLE = -20;
+  public const long WS_POPUP = 0x80000000L;
   public const long WS_CAPTION = 0x00C00000L;
+  public const long WS_BORDER = 0x00800000L;
+  public const long WS_DLGFRAME = 0x00400000L;
   public const long WS_THICKFRAME = 0x00040000L;
   public const long WS_MINIMIZEBOX = 0x00020000L;
   public const long WS_MAXIMIZEBOX = 0x00010000L;
   public const long WS_SYSMENU = 0x00080000L;
+  public const long WS_EX_TOOLWINDOW = 0x00000080L;
+  public const long WS_EX_APPWINDOW = 0x00040000L;
   public const uint SPI_GETWORKAREA = 0x0030;
   public const uint WM_CLOSE = 0x0010;
   public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+  public const int VK_ESCAPE = 0x1B;
 
   public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+  [DllImport("kernel32.dll")]
+  public static extern uint GetCurrentThreadId();
 
   [DllImport("user32.dll")]
   public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
@@ -63,6 +76,15 @@ public static class PeriodicSplashWin32 {
 
   [DllImport("user32.dll")]
   public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+  [DllImport("user32.dll")]
+  public static extern IntPtr GetForegroundWindow();
+
+  [DllImport("user32.dll")]
+  public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+  [DllImport("user32.dll")]
+  public static extern short GetAsyncKeyState(int vKey);
 
   [DllImport("user32.dll")]
   public static extern bool BringWindowToTop(IntPtr hWnd);
@@ -170,20 +192,72 @@ public static class PeriodicSplashWin32 {
     return pid;
   }
 
-  public static long GetStyle(IntPtr hWnd) {
-    if (IntPtr.Size == 8) return GetWindowLongPtr64(hWnd, GWL_STYLE).ToInt64();
-    return GetWindowLong32(hWnd, GWL_STYLE);
+  private static long GetLong(IntPtr hWnd, int idx) {
+    if (IntPtr.Size == 8) return GetWindowLongPtr64(hWnd, idx).ToInt64();
+    return GetWindowLong32(hWnd, idx);
   }
 
-  public static void MakeBorderless(IntPtr hWnd) {
-    long style = GetStyle(hWnd);
-    long mask = WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU;
-    long newStyle = style & (~mask);
+  private static void SetLong(IntPtr hWnd, int idx, long value) {
     if (IntPtr.Size == 8) {
-      SetWindowLongPtr64(hWnd, GWL_STYLE, new IntPtr(newStyle));
+      SetWindowLongPtr64(hWnd, idx, new IntPtr(value));
     } else {
-      SetWindowLong32(hWnd, GWL_STYLE, (int)newStyle);
+      SetWindowLong32(hWnd, idx, (int)value);
     }
+  }
+
+  public static long GetStyle(IntPtr hWnd) { return GetLong(hWnd, GWL_STYLE); }
+  public static void SetStyle(IntPtr hWnd, long value) { SetLong(hWnd, GWL_STYLE, value); }
+  public static long GetExStyle(IntPtr hWnd) { return GetLong(hWnd, GWL_EXSTYLE); }
+  public static void SetExStyle(IntPtr hWnd, long value) { SetLong(hWnd, GWL_EXSTYLE, value); }
+
+  public static bool IsHiddenFromTaskbar(IntPtr hWnd) {
+    if (hWnd == IntPtr.Zero) return false;
+    long ex = GetExStyle(hWnd);
+    return (ex & WS_EX_TOOLWINDOW) != 0 && (ex & WS_EX_APPWINDOW) == 0;
+  }
+
+  public static void ConfigureSeamlessOverlay(IntPtr hWnd, int x, int y, int w, int h, bool isFullScreen) {
+    if (hWnd == IntPtr.Zero) return;
+    // Hide before changing ex-style so Windows Shell drops the taskbar button immediately
+    ShowWindow(hWnd, SW_HIDE);
+    if (!isFullScreen) {
+      long style = GetStyle(hWnd);
+      long strip = WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_BORDER | WS_DLGFRAME;
+      SetStyle(hWnd, (style & (~strip)) | WS_POPUP);
+    }
+    // Never assign cross-process GWLP_HWNDPARENT; WS_EX_TOOLWINDOW safely hides taskbar/Alt-Tab entry
+    long ex = GetExStyle(hWnd);
+    SetExStyle(hWnd, (ex & (~WS_EX_APPWINDOW)) | WS_EX_TOOLWINDOW);
+    if (!isFullScreen) {
+      SetWindowPos(hWnd, HWND_TOPMOST, x, y, w, h, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    } else {
+      SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    }
+    ShowWindow(hWnd, SW_SHOW);
+  }
+
+  public static void ForceForeground(IntPtr targetHwnd) {
+    if (targetHwnd == IntPtr.Zero) return;
+    IntPtr fg = GetForegroundWindow();
+    uint curTid = GetCurrentThreadId();
+    uint dummy = 0;
+    uint fgTid = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out dummy) : 0;
+    bool attached = false;
+    try {
+      if (fgTid != 0 && fgTid != curTid) {
+        attached = AttachThreadInput(curTid, fgTid, true);
+      }
+      BringWindowToTop(targetHwnd);
+      SetForegroundWindow(targetHwnd);
+    } finally {
+      if (attached) {
+        AttachThreadInput(curTid, fgTid, false);
+      }
+    }
+  }
+
+  public static bool IsEscapePressed() {
+    return (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
   }
 }
 "@
@@ -200,17 +274,21 @@ function Get-AntigravityMainHandle {
   return [IntPtr]::Zero
 }
 
-# Parse splash-config.js for speed, holdDuration, and sound
-$cfgSound = $false
-$cfgSpeed = 1.0
-$cfgHold  = 0.15
-$inv = [System.Globalization.CultureInfo]::InvariantCulture
+# Parse splash-config.js for speed, holdDuration, sound, and allowSkip
+$cfgSound     = $false
+$cfgAllowSkip = $true
+$cfgSpeed     = 1.0
+$cfgHold      = 0.15
+$inv          = [System.Globalization.CultureInfo]::InvariantCulture
 
 if (Test-Path -LiteralPath $ResolvedCfgPath) {
   try {
     $cfgRaw = Get-Content -LiteralPath $ResolvedCfgPath -Raw -Encoding UTF8
     if ($cfgRaw -match '"?sound"?\s*:\s*(true|false)') {
       $cfgSound = ($Matches[1] -eq 'true')
+    }
+    if ($cfgRaw -match '"?allowSkip"?\s*:\s*(true|false)') {
+      $cfgAllowSkip = ($Matches[1] -eq 'true')
     }
     if ($cfgRaw -match '"?speed"?\s*:\s*([0-9]+(?:\.[0-9]+)?)') {
       $parsedSpeed = [double]::Parse($Matches[1], $inv)
@@ -238,10 +316,11 @@ $targetW = $waW
 $targetH = $waH
 $isMaximized = $true
 $isFullScreen = $false
+$hasCustomSize = ($Width -ge 320 -and $Height -ge 240)
 $liveAgyHwnd = Get-AntigravityMainHandle
 $hasLiveAgyHwnd = $false
 
-if ($Width -ge 320 -and $Height -ge 240) {
+if ($hasCustomSize) {
   $isFullScreen = $false
   $isMaximized = $false
   $targetW = $Width
@@ -315,6 +394,8 @@ if ($DryRun) {
     hardTimeoutSec         = $hardTimeoutSec
     hasLiveAntigravityHwnd = [bool]$hasLiveAgyHwnd
     sound                  = [bool]$useSound
+    allowSkip              = [bool]$cfgAllowSkip
+    hideFromTaskbar        = $true
   }
   Write-Output ($dryObj | ConvertTo-Json -Compress)
   exit 0
@@ -359,6 +440,10 @@ if (-not $SplashOnly -and -not $OverlayOnly) {
 $splashProc = $null
 $splashHwnd = [IntPtr]::Zero
 $titleToken = "[$sid]"
+$lastX = $targetX
+$lastY = $targetY
+$lastW = $targetW
+$lastH = $targetH
 
 try {
   if ($browserExe -and (Test-Path -LiteralPath $HtmlPath)) {
@@ -386,7 +471,7 @@ try {
       Set-Content -LiteralPath $PidFile -Value ([string]$splashProc.Id) -Encoding UTF8
     }
 
-    # Locate splash HWND via process handle or unique session token, strip chrome & pin topmost
+    # Locate splash HWND quickly, hide from taskbar (WS_EX_TOOLWINDOW), strip chrome & pin topmost
     $pinDeadline = [DateTime]::UtcNow.AddSeconds(8.0)
     while ([DateTime]::UtcNow -lt $pinDeadline) {
       if ($splashProc -and -not $splashProc.HasExited) {
@@ -399,23 +484,8 @@ try {
         $splashHwnd = [PeriodicSplashWin32]::FindWindowByTitleToken($titleToken)
       }
       if ($splashHwnd -ne [IntPtr]::Zero) {
-        if (-not $isFullScreen) {
-          [PeriodicSplashWin32]::MakeBorderless($splashHwnd)
-          [PeriodicSplashWin32]::SetWindowPos(
-            $splashHwnd,
-            [PeriodicSplashWin32]::HWND_TOPMOST,
-            $targetX, $targetY, $targetW, $targetH,
-            [PeriodicSplashWin32]::SWP_SHOWWINDOW -bor [PeriodicSplashWin32]::SWP_FRAMECHANGED
-          ) | Out-Null
-        } else {
-          [PeriodicSplashWin32]::SetWindowPos(
-            $splashHwnd,
-            [PeriodicSplashWin32]::HWND_TOPMOST,
-            0, 0, 0, 0,
-            [PeriodicSplashWin32]::SWP_NOMOVE -bor [PeriodicSplashWin32]::SWP_NOSIZE -bor [PeriodicSplashWin32]::SWP_SHOWWINDOW
-          ) | Out-Null
-        }
-        [PeriodicSplashWin32]::SetForegroundWindow($splashHwnd) | Out-Null
+        [PeriodicSplashWin32]::ConfigureSeamlessOverlay($splashHwnd, $lastX, $lastY, $lastW, $lastH, $isFullScreen)
+        [PeriodicSplashWin32]::ForceForeground($splashHwnd)
         break
       }
       if ($splashProc -and $splashProc.HasExited -and $splashHwnd -eq [IntPtr]::Zero) {
@@ -423,7 +493,7 @@ try {
         $splashHwnd = [PeriodicSplashWin32]::FindWindowByTitleToken($titleToken)
         if ($splashHwnd -eq [IntPtr]::Zero) { break }
       }
-      Start-Sleep -Milliseconds 35
+      Start-Sleep -Milliseconds 15
     }
   }
 
@@ -435,20 +505,89 @@ try {
     Start-Process -FilePath $AntigravityExe -ArgumentList $agyArgs
   }
 
-  # Wait until animation signals __SPLASH_DONE__ or dynamic hard cap expires
+  # Monitor completion, ESC exit (foreground-independent), taskbar hide & live client bounds
   $prePositioned = $false
+  $resyncDone    = $false
+  $hideRetries   = 0
+  $maxHideRetry  = 6
+  $resyncAt      = [DateTime]::UtcNow.AddMilliseconds(140)
+  $escWasDown    = [PeriodicSplashWin32]::IsEscapePressed()
+
   if ($splashProc -or $splashHwnd -ne [IntPtr]::Zero) {
     $hardDeadline = [DateTime]::UtcNow.AddSeconds($hardTimeoutSec)
     $nextCheck = [DateTime]::UtcNow.AddMilliseconds(350)
     while ([DateTime]::UtcNow -lt $hardDeadline) {
+      # 1. Instant ESC exit (works even if background-spawned Chrome lost focus)
+      if ($cfgAllowSkip) {
+        $escNow = [PeriodicSplashWin32]::IsEscapePressed()
+        if ($escNow -and (-not $escWasDown)) {
+          $fg = [PeriodicSplashWin32]::GetForegroundWindow()
+          if ($fg -eq $splashHwnd -or $fg -eq $liveAgyHwnd -or $fg -eq [IntPtr]::Zero) {
+            break
+          }
+        }
+        $escWasDown = $escNow
+      }
+
       if ($splashProc -and -not $splashProc.HasExited) {
         $splashProc.Refresh()
       }
       if ($splashHwnd -eq [IntPtr]::Zero) {
         if ($splashProc -and -not $splashProc.HasExited -and $splashProc.MainWindowHandle -ne [IntPtr]::Zero) {
           $splashHwnd = $splashProc.MainWindowHandle
+          [PeriodicSplashWin32]::ConfigureSeamlessOverlay($splashHwnd, $lastX, $lastY, $lastW, $lastH, $isFullScreen)
+          [PeriodicSplashWin32]::ForceForeground($splashHwnd)
         } else {
           $splashHwnd = [PeriodicSplashWin32]::FindWindowByTitleToken($titleToken)
+          if ($splashHwnd -ne [IntPtr]::Zero) {
+            [PeriodicSplashWin32]::ConfigureSeamlessOverlay($splashHwnd, $lastX, $lastY, $lastW, $lastH, $isFullScreen)
+            [PeriodicSplashWin32]::ForceForeground($splashHwnd)
+          }
+        }
+      }
+
+      # 2. Live Antigravity client-window bounds tracking (zero forced fullscreen)
+      if (-not $hasCustomSize -and -not $SplashOnly) {
+        $liveAgyHwnd = Get-AntigravityMainHandle
+        if ($OverlayOnly -and ($liveAgyHwnd -eq [IntPtr]::Zero -or (-not [PeriodicSplashWin32]::IsWindow($liveAgyHwnd)) -or [PeriodicSplashWin32]::IsIconic($liveAgyHwnd))) {
+          break
+        }
+        if ($splashHwnd -ne [IntPtr]::Zero -and $liveAgyHwnd -ne [IntPtr]::Zero -and [PeriodicSplashWin32]::IsWindowVisible($liveAgyHwnd) -and (-not [PeriodicSplashWin32]::IsIconic($liveAgyHwnd))) {
+          $curRect = New-Object PeriodicSplashRect
+          if ([PeriodicSplashWin32]::GetWindowBounds($liveAgyHwnd, [ref]$curRect)) {
+            $nx = $curRect.Left
+            $ny = $curRect.Top
+            $nw = $curRect.Right - $curRect.Left
+            $nh = $curRect.Bottom - $curRect.Top
+            if ($nw -ge 320 -and $nh -ge 240 -and ($nx -ne $lastX -or $ny -ne $lastY -or $nw -ne $lastW -or $nh -ne $lastH)) {
+              $isFullScreen = $false
+              $isMaximized = [PeriodicSplashWin32]::IsZoomed($liveAgyHwnd)
+              [PeriodicSplashWin32]::SetWindowPos(
+                $splashHwnd,
+                [PeriodicSplashWin32]::HWND_TOPMOST,
+                $nx, $ny, $nw, $nh,
+                [PeriodicSplashWin32]::SWP_NOACTIVATE -bor [PeriodicSplashWin32]::SWP_SHOWWINDOW
+              ) | Out-Null
+              $lastX = $nx
+              $lastY = $ny
+              $lastW = $nw
+              $lastH = $nh
+            }
+          }
+        }
+      }
+
+      # 3. Post-paint re-sync & taskbar hide self-heal
+      if ($splashHwnd -ne [IntPtr]::Zero) {
+        $needsResync = ((-not $resyncDone) -and [DateTime]::UtcNow -ge $resyncAt)
+        $needsHide = ($hideRetries -lt $maxHideRetry -and (-not [PeriodicSplashWin32]::IsHiddenFromTaskbar($splashHwnd)))
+        if ($needsResync -or $needsHide) {
+          [PeriodicSplashWin32]::ConfigureSeamlessOverlay($splashHwnd, $lastX, $lastY, $lastW, $lastH, $isFullScreen)
+          if ($needsResync) {
+            [PeriodicSplashWin32]::ForceForeground($splashHwnd)
+            $resyncDone = $true
+          }
+          if ($needsHide) { $hideRetries++ }
         }
       }
 
@@ -476,14 +615,14 @@ try {
               0, 0, 0, 0,
               [PeriodicSplashWin32]::SWP_NOMOVE -bor [PeriodicSplashWin32]::SWP_NOSIZE -bor [PeriodicSplashWin32]::SWP_SHOWWINDOW
             ) | Out-Null
-            [PeriodicSplashWin32]::SetForegroundWindow($splashHwnd) | Out-Null
+            [PeriodicSplashWin32]::ForceForeground($splashHwnd)
           }
           $prePositioned = $true
         }
         $nextCheck = [DateTime]::UtcNow.AddMilliseconds(280)
       }
 
-      Start-Sleep -Milliseconds 60
+      Start-Sleep -Milliseconds 30
     }
 
     # Close splash window gracefully, falling back to targeted Stop-Process
@@ -529,7 +668,6 @@ if (-not $SplashOnly) {
     } elseif (-not $OverlayOnly -and $isMaximized -and (-not [PeriodicSplashWin32]::IsZoomed($agyHwnd))) {
       [PeriodicSplashWin32]::ShowWindow($agyHwnd, [PeriodicSplashWin32]::SW_SHOWMAXIMIZED) | Out-Null
     }
-    [PeriodicSplashWin32]::BringWindowToTop($agyHwnd) | Out-Null
-    [PeriodicSplashWin32]::SetForegroundWindow($agyHwnd) | Out-Null
+    [PeriodicSplashWin32]::ForceForeground($agyHwnd)
   }
 }

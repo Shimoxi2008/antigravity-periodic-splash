@@ -34,7 +34,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-agy-plugin.ps1
 ### 启用与生效
 
 1. 在 Antigravity 的 **Customizations / Plugins** 页面找到 **Antigravity Periodic Splash** 并保持启用状态（首次新增 Sidecar 需手动确认开启或重启一次生效）。
-2. **重启 Antigravity 客户端**，原生 Sidecar（`sidecars/splash`）会随客户端启动自动检测主窗口、以无边框 DPI 自适应方式叠加播放 `9.60s` 启动动画，播放完毕自动关闭并将焦点还给 Antigravity。
+2. **重启 Antigravity 客户端**，原生 Sidecar（`sidecars/splash`）会随客户端启动自动检测主窗口，以**无边框、无任务栏额外图标（`WS_EX_TOOLWINDOW`）**的 DPI 自适应叠加层实时贴合客户端窗口尺寸播放 `9.60s` 启动动画（不强制全屏），支持按 **`Esc` / `Space` / `Enter`、点击画面或右上角 `ESC 退出` 按钮**随时秒退，播放完毕自动关闭并将焦点还给 Antigravity。
+
+> **为什么使用无侵入叠加层而不篡改客户端本体？**
+> Google Antigravity 不提供类似 DSH 的宿主首屏注入接口；直接修改 `Antigravity.exe` 或注入 CDP 会破坏签名并在更新后失效。本插件沿用零封号风险原则，通过 `WS_EX_TOOLWINDOW` 隐藏额外任务栏与 Alt-Tab 图标、`DwmGetWindowAttribute` + `ResizeObserver` 实时同步客户端窗口尺寸，以及 Win32 `GetAsyncKeyState(VK_ESCAPE)` 兜底监听 `Esc` 退出，兼顾原生一体化体验与安全性。
 
 > **为什么旧版启用后重启不播放？**
 > 旧版仅包含静态 `plugin.json` 与 `SKILL.md`，未注册任何运行入口。`v1.1.0` 新增原生 Sidecar（`sidecars/splash/sidecar.json` + `main.mjs`），无需篡改 `Antigravity.exe` 或注入 CDP，即可在启用插件后随客户端启动自动播放。
@@ -66,7 +69,7 @@ window.ANTIGRAVITY_PERIODIC_SPLASH_CONFIG = {
   autoPlayOnStart: true,  // 启动 Antigravity 时自动播放（默认 true）
   sound: false,           // 默认静音；设为 true 启用克制气流与玻璃轻响
   speed: 1,               // 播放倍速 (0.5 .. 2.0)
-  allowSkip: true,        // 点击画面或按 Esc 跳过
+  allowSkip: true,        // 点击画面、右上角 ESC 退出按钮，或按 Esc / Space / Enter 立即跳过
   logoFinish: 'official', // 'official'（官方四色）| 'gemini'（蓝紫暖粉渐变）
   holdDuration: 0.15      // 9.60s 结尾后停留时长（秒）
 };
