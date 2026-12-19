@@ -5,5 +5,11 @@ window.ANTIGRAVITY_PERIODIC_SPLASH_CONFIG = {
   speed: 1,
   allowSkip: true,
   logoFinish: 'official',
-  holdDuration: 0.15
+  holdDuration: 0.15,
+  autoDetectModels: true,
+  modelScope: 'all',
+  modelSyncIntervalHours: 6,
+  highlightNewModels: true,
+  newModelHighlightDays: 7,
+  customModelZ: []
 };

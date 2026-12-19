@@ -17,6 +17,7 @@ const QA_DIR = process.env.QA_DIR
 
 const Data = require(path.join(ROOT, 'periodic-data.js'));
 const Engine = require(path.join(ROOT, 'splash-engine.js'));
+const ModelSync = await import(pathToFileURL(path.join(ROOT, 'model-sync.mjs')).href);
 
 const IUPAC_118 = [
   'H','He','Li','Be','B','C','N','O','F','Ne',
@@ -39,7 +40,7 @@ for (const key of Object.keys(manifest)) {
   assert.ok(ALLOWED_PLUGIN_FIELDS.has(key), `Unexpected plugin.json field: ${key}`);
 }
 assert.equal(manifest.name, 'antigravity-periodic-splash');
-assert.equal(manifest.version, '1.2.2');
+assert.equal(manifest.version, '1.3.0');
 assert.equal(manifest.homepage, 'https://github.com/Shimoxi2008/antigravity-periodic-splash');
 assert.equal(manifest.repository, 'https://github.com/Shimoxi2008/antigravity-periodic-splash');
 assert.ok(fs.existsSync(path.join(ROOT, manifest.logo)));
@@ -54,6 +55,7 @@ assert.ok(/allowSkip\s*:\s*true/.test(splashCfgSrc), 'splash-config.js must defa
 assert.ok(!splashCfgSrc.includes('autoPlayOnStart'), 'splash-config.js must not contain stale autoPlayOnStart');
 
 const indexHtmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+assert.ok(indexHtmlSrc.includes('detected-models.js'), 'index.html must load detected-models.js');
 assert.ok(indexHtmlSrc.includes("params.get('sid')"), 'index.html must read ?sid= token');
 assert.ok(indexHtmlSrc.includes('__SPLASH_DONE__ ['), 'index.html must tag __SPLASH_DONE__ with sid');
 assert.ok(indexHtmlSrc.includes('id="skip-btn"'), 'index.html must include skip button');
@@ -76,6 +78,9 @@ for (const token of [
   'Translate,',
   'translate_allowlists',
   'UTF8Encoding($false)',
+  'model-sync.mjs',
+  '--if-stale',
+  'autoDetectModels',
 ]) {
   assert.ok(launcherPs1Src.includes(token), `launch-antigravity.ps1 must include ${token}`);
 }
@@ -88,10 +93,82 @@ if (process.platform === 'win32') {
   assert.equal(dryPs.splashFramelessFullscreen, true, 'launcher DryRun must report splashFramelessFullscreen=true');
   assert.equal(dryPs.allowSkip, true, 'launcher DryRun must report allowSkip=true');
   assert.equal(dryPs.disableTranslate, true, 'launcher DryRun must report disableTranslate=true');
+  assert.equal(dryPs.autoDetectModels, true, 'launcher DryRun must report autoDetectModels=true');
+  assert.equal(dryPs.modelScope, 'all', 'launcher DryRun must report modelScope=all');
 }
 
 // 2. Validate 118 IUPAC elements, Gemini Star geometry, 40 interior slots, and 7 ripple colors
 assert.equal(Data.ELEMENTS.length, 118);
+assert.equal(Data.ELEMENT_NAMES.length, 118);
+assert.equal(Data.findElementByName('Argon')?.z, 18);
+assert.equal(Data.findElementByName('Aluminium')?.z, 13);
+assert.equal(Data.findElementByName('Aluminum')?.z, 13);
+assert.equal(Data.findElementByName('Caesium')?.z, 55);
+assert.equal(Data.findElementByName('Cesium')?.z, 55);
+assert.equal(Data.findElementByName('Sulphur')?.z, 16);
+assert.equal(Data.findElementByName('Sulfur')?.z, 16);
+assert.equal(Data.findElementByName('Oganesson')?.z, 118);
+assert.equal(Data.findElementByName('Flash'), null);
+assert.equal(Data.findElementByName('Orchestrator'), null);
+assert.equal(Data.findElementByName('Claude'), null);
+
+// 2b. Validate model-sync parsers (including prose false-positive rejection) and catalog merge
+const cliParsed = ModelSync.extractGeminiElementsFromCli([
+  'gemini-4-neon-high\tGemini Neon (High)',
+  'gemini-4-carbon-medium\tGemini Carbon (Medium)',
+  'gemini-helium-high\tGemini Helium (High)',
+  'gemini-4-hydrogen-low\tGemini Hydrogen (Low)',
+  'gemini-pro-orchestrator-neon\tOrchestrator (Neon)',
+  'gemini-3-8-flash\tGemini 3.8 Flash',
+  'claude-opus-5-5-high\tClaude Opus 5.5 (High)'
+].join('\n'));
+assert.deepEqual(cliParsed, [1, 2, 6, 10]);
+
+const docsParsed = ModelSync.extractGeminiElementsFromDocs([
+  '| ![](/icons/gemini.png)[Gemini Neon](/blog/gemini-4-neon-in-google-antigravity) | ✅ |',
+  '| ![](/icons/gemini.png)[Gemini Argon](/blog/gemini-4-argon-in-google-antigravity) | Enterprise |',
+  'Use `--model gemini-silicon-high` or **Gemini Krypton** for special tests.',
+  'The Gemini lead engineer helped iron out gold standards in this paragraph.',
+  '| [Gemini 3.8 Flash](/blog/gemini-3-8-flash) | Enterprise |'
+].join('\n'));
+assert.deepEqual(docsParsed, [10, 14, 18, 36]);
+
+const relParsed = ModelSync.extractGeminiElementsFromReleases({
+  latest: { models: { version: 'gemini-helium' } },
+  releases: [
+    { product: 'models', version: 'gemini-4-argon' },
+    { product: 'models', version: 'gemini-3-8-flash' },
+    { product: 'hub', version: '2.42.0' }
+  ]
+});
+assert.deepEqual(relParsed, [2, 18]);
+
+const mergedWithNew = ModelSync.mergeModelCatalog({
+  prevCache: ModelSync.buildBaselineCache('all'),
+  cliZ: [1, 2, 6, 10],
+  docsZ: [1, 2, 6, 10, 18],
+  releasesZ: [2],
+  scope: 'all',
+  newModelHighlightDays: 7,
+  nowIso: '2026-12-19T06:00:00.000Z'
+});
+assert.deepEqual(mergedWithNew.allZ, [1, 2, 6, 10, 18]);
+assert.deepEqual(mergedWithNew.accountZ, [1, 2, 6, 10]);
+assert.deepEqual(mergedWithNew.newZ, [18]);
+assert.equal(mergedWithNew.models.find((m) => m.z === 18)?.isNew, true);
+
+const mergedAcked = ModelSync.mergeModelCatalog({
+  prevCache: mergedWithNew,
+  cliZ: [1, 2, 6, 10],
+  docsZ: [1, 2, 6, 10, 18],
+  releasesZ: [2],
+  scope: 'all',
+  newModelHighlightDays: 7,
+  nowIso: '2026-12-19T06:05:00.000Z',
+  ackNew: true
+});
+assert.deepEqual(mergedAcked.newZ, []);
+assert.equal(mergedAcked.models.find((m) => m.z === 18)?.isNew, false);
 const seenZ = new Set(), seenPos = new Set();
 for (const [z, sym, row, col] of Data.ELEMENTS) {
   assert.ok(z >= 1 && z <= 118 && !seenZ.has(z));
@@ -142,10 +219,54 @@ for (const t of [0, 1.1, 2.7, 4.45, 4.88, 5.38, 5.88, 6.68, 8.0, 8.85, 9.6]) {
 
 // 5. Outline-first -> Interior-fill -> Monochrome complete -> 4-color Gemini Star reveal
 const sOutline = Engine.evaluateFrame(4.45, planA);
-const outP = sOutline.cells.filter((c) => c.role === 'outline').reduce((a, c) => a + c.flightP, 0) / 74;
-const intP = sOutline.cells.filter((c) => c.role === 'interior').reduce((a, c) => a + c.flightP, 0) / 40;
+const outCells = sOutline.cells.filter((c) => c.role === 'outline');
+const intCells = sOutline.cells.filter((c) => c.role === 'interior');
+const outP = outCells.reduce((a, c) => a + c.flightP, 0) / outCells.length;
+const intP = intCells.reduce((a, c) => a + c.flightP, 0) / intCells.length;
 assert.ok(outP > intP + 0.12, `Star outline must lead interior fill (${outP.toFixed(2)} vs ${intP.toFixed(2)})`);
 assert.equal(sOutline.starColorReveal, 0, 'Star color must remain 0 while stacking outline');
+
+// 5b. Dynamic 5-model (with newly discovered Argon) & 8-model plans: convergence, cue & zero label overlap
+function assertNoLabelOverlap(labels, tag) {
+  for (let i = 0; i < labels.length; i++) {
+    for (let j = i + 1; j < labels.length; j++) {
+      const a = labels[i].box, b = labels[j].box;
+      const overlap = !(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
+      assert.ok(!overlap, `[${tag}] Label overlap between ${labels[i].text} and ${labels[j].text}`);
+    }
+  }
+}
+
+const plan5 = Engine.buildScenePlan(
+  { ...Engine.DEFAULT_CONFIG, overrideModels: [1, 2, 6, 10, 18], overrideNewZ: [18] }
+);
+assert.equal(plan5.items.length, 118);
+assert.equal(plan5.geminiItems.length, 5);
+for (const g of plan5.geminiItems) {
+  const d = Math.hypot(g.p3.x - Engine.LOGO_CENTER_X, g.p3.y - Engine.LOGO_CENTER_Y);
+  assert.ok(d <= Engine.STAR_RADIUS * 1.02, `5-model target ${g.sym} outside star (dist=${d})`);
+}
+assertNoLabelOverlap(plan5.tableLabels, '5-model');
+const s5 = Engine.evaluateFrame(2.70, plan5);
+const arCell = s5.cells.find((c) => c.z === 18);
+const hCell = s5.cells.find((c) => c.z === 1);
+assert.equal(arCell.isNew, true, 'Argon must carry isNew=true');
+assert.equal(hCell.isNew, false, 'Baseline H must carry isNew=false');
+assert.ok(arCell.newSparkleAlpha > 0.5, `Expected visible new-model sparkle on Argon at 2.70s, got ${arCell.newSparkleAlpha}`);
+const arPulse = Engine.evaluateFrame(plan5.geminiItems.find((g) => g.z === 18).lightStart + 0.25, plan5).cells.find((c) => c.z === 18);
+assert.ok(arPulse.newIgnitionRingP > 0.05 && arPulse.newIgnitionRingP < 0.95, `Expected active ignition ring on Argon, got ${arPulse.newIgnitionRingP}`);
+assert.equal(JSON.stringify(Engine.evaluateFrame(2.70, plan5)), JSON.stringify(Engine.evaluateFrame(2.70, plan5)), '5-model frame must be deterministic');
+
+const plan8 = Engine.buildScenePlan(
+  { ...Engine.DEFAULT_CONFIG, overrideModels: [1, 2, 3, 6, 7, 8, 10, 18], overrideNewZ: [7, 18] }
+);
+assert.equal(plan8.items.length, 118);
+assert.equal(plan8.geminiItems.length, 8);
+assertNoLabelOverlap(plan8.tableLabels, '8-model');
+for (const g of plan8.geminiItems) {
+  const d = Math.hypot(g.p3.x - Engine.LOGO_CENTER_X, g.p3.y - Engine.LOGO_CENTER_Y);
+  assert.ok(d <= Engine.STAR_RADIUS * 1.02, `8-model target ${g.sym} outside star (dist=${d})`);
+}
 
 const sMonoStar = Engine.evaluateFrame(4.90, planA);
 assert.ok(sMonoStar.monoStarAlpha > 0.96 && sMonoStar.starColorReveal === 0, 'Monochrome Gemini Star must finish before color reveals');
@@ -232,6 +353,7 @@ for (const fr of frames) {
   captureFrame(fr.file, `?mode=preview&t=${fr.t}`, 1440, 810);
 }
 captureFrame('10-adaptive-1497x960-8.85s.png', '?mode=preview&t=8.85', 1497, 960);
+captureFrame('11-new-model-argon-2.70s.png', '?mode=preview&t=2.70&models=1,2,6,10,18&new=18', 1440, 810);
 
 const sheetHtmlPath = path.join(QA_DIR, 'contact-sheet-v3.html');
 const sheetPngPath = path.join(QA_DIR, 'contact-sheet-v3.png');

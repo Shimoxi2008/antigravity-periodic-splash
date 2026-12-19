@@ -66,6 +66,51 @@
     [102, 'No', 8, 15], [103, 'Lr', 8, 16]
   ];
 
+  // Exact 118 IUPAC English element names in atomic-number order (1..118)
+  var ELEMENT_NAMES = [
+    'Hydrogen', 'Helium',
+    'Lithium', 'Beryllium', 'Boron', 'Carbon', 'Nitrogen', 'Oxygen', 'Fluorine', 'Neon',
+    'Sodium', 'Magnesium', 'Aluminum', 'Silicon', 'Phosphorus', 'Sulfur', 'Chlorine', 'Argon',
+    'Potassium', 'Calcium', 'Scandium', 'Titanium', 'Vanadium', 'Chromium', 'Manganese', 'Iron', 'Cobalt', 'Nickel', 'Copper', 'Zinc', 'Gallium', 'Germanium', 'Arsenic', 'Selenium', 'Bromine', 'Krypton',
+    'Rubidium', 'Strontium', 'Yttrium', 'Zirconium', 'Niobium', 'Molybdenum', 'Technetium', 'Ruthenium', 'Rhodium', 'Palladium', 'Silver', 'Cadmium', 'Indium', 'Tin', 'Antimony', 'Tellurium', 'Iodine', 'Xenon',
+    'Cesium', 'Barium', 'Lanthanum', 'Cerium', 'Praseodymium', 'Neodymium', 'Promethium', 'Samarium', 'Europium', 'Gadolinium', 'Terbium', 'Dysprosium', 'Holmium', 'Erbium', 'Thulium', 'Ytterbium', 'Lutetium',
+    'Hafnium', 'Tantalum', 'Tungsten', 'Rhenium', 'Osmium', 'Iridium', 'Platinum', 'Gold', 'Mercury', 'Thallium', 'Lead', 'Bismuth', 'Polonium', 'Astatine', 'Radon',
+    'Francium', 'Radium', 'Actinium', 'Thorium', 'Protactinium', 'Uranium', 'Neptunium', 'Plutonium', 'Americium', 'Curium', 'Berkelium', 'Californium', 'Einsteinium', 'Fermium', 'Mendelevium', 'Nobelium', 'Lawrencium',
+    'Rutherfordium', 'Dubnium', 'Seaborgium', 'Bohrium', 'Hassium', 'Meitnerium', 'Darmstadtium', 'Roentgenium', 'Copernicium', 'Nihonium', 'Flerovium', 'Moscovium', 'Livermorium', 'Tennessine', 'Oganesson'
+  ];
+
+  var ELEMENT_BY_Z = {};
+  var ELEMENT_BY_NAME = {};
+  for (var ei = 0; ei < ELEMENTS.length; ei++) {
+    var eRow = ELEMENTS[ei];
+    var eZ = eRow[0];
+    var eObj = {
+      z: eZ,
+      sym: eRow[1],
+      name: ELEMENT_NAMES[eZ - 1] || eRow[1],
+      row: eRow[2],
+      col: eRow[3]
+    };
+    ELEMENT_BY_Z[eZ] = eObj;
+    ELEMENT_BY_NAME[eObj.name.toLowerCase()] = eObj;
+  }
+  // British / alternative IUPAC spelling aliases
+  ELEMENT_BY_NAME.aluminium = ELEMENT_BY_Z[13];
+  ELEMENT_BY_NAME.sulphur = ELEMENT_BY_Z[16];
+  ELEMENT_BY_NAME.caesium = ELEMENT_BY_Z[55];
+
+  function getElementByZ(z) {
+    var n = Number(z);
+    if (!Number.isInteger(n) || n < 1 || n > 118) return null;
+    return ELEMENT_BY_Z[n] || null;
+  }
+
+  function findElementByName(name) {
+    if (!name || typeof name !== 'string') return null;
+    var key = name.trim().toLowerCase();
+    return Object.prototype.hasOwnProperty.call(ELEMENT_BY_NAME, key) ? ELEMENT_BY_NAME[key] : null;
+  }
+
   // Authentic Google Antigravity Gemini model markers (converge directly into the 4 Gemini star tips!)
   // Spatially matched to avoid crossing paths:
   //   1 H  (top-left)       -> leftTip   (-0.98, 0)
@@ -194,6 +239,13 @@
     rightTip:  0.75
   };
 
+  // Concave waist & symmetric contour anchor fractions for any 5th+ dynamically discovered model
+  var EXTRA_STAR_LANDMARKS = [
+    0.875, 0.125, 0.625, 0.375,
+    0.9375, 0.0625, 0.5625, 0.4375,
+    0.8125, 0.1875, 0.6875, 0.3125
+  ];
+
   function pointInPolygon(x, y, poly) {
     var inside = false;
     for (var p = 0, q = poly.length - 1; p < poly.length; q = p++) {
@@ -280,6 +332,9 @@
 
   return {
     ELEMENTS: ELEMENTS,
+    ELEMENT_NAMES: ELEMENT_NAMES,
+    getElementByZ: getElementByZ,
+    findElementByName: findElementByName,
     GEMINI_TARGETS: GEMINI_TARGETS,
     GEMINI_STOPS: GEMINI_STOPS,
     RIPPLE_COLORS: RIPPLE_COLORS,
@@ -287,6 +342,7 @@
     GEMINI_STAR_UNIT: GEMINI_STAR_UNIT,
     STAR_BOUNDS: starSampler.bounds,
     STAR_LANDMARKS: STAR_LANDMARKS,
+    EXTRA_STAR_LANDMARKS: EXTRA_STAR_LANDMARKS,
     STAR_INTERIOR_SLOTS: STAR_INTERIOR_SLOTS,
     sampleStarAtFraction: starSampler.sampleAt,
     AG_OUTER_RAW: AG_OUTER_RAW,

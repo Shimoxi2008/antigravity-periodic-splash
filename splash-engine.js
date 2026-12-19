@@ -78,8 +78,29 @@
     speed: 1,
     allowSkip: true,
     logoFinish: 'official', // 'official' | 'gemini'
-    holdDuration: 0.15
+    holdDuration: 0.15,
+    autoDetectModels: true,
+    modelScope: 'all', // 'all' | 'account' | 'manual'
+    modelSyncIntervalHours: 6,
+    highlightNewModels: true,
+    newModelHighlightDays: 7,
+    customModelZ: []
   };
+
+  var BASELINE_Z = [1, 2, 6, 10];
+
+  function parseValidZList(raw) {
+    if (!Array.isArray(raw)) return [];
+    var seen = {}, out = [];
+    for (var i = 0; i < raw.length; i++) {
+      var n = Number(raw[i]);
+      if (Number.isInteger(n) && n >= 1 && n <= 118 && !seen[n]) {
+        seen[n] = true;
+        out.push(n);
+      }
+    }
+    return out;
+  }
 
   function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
   function lerp(a, b, t) { return a + (b - a) * t; }
@@ -94,13 +115,29 @@
     var src = raw && typeof raw === 'object' ? raw : {};
     var spd = Number(src.speed);
     var hold = Number(src.holdDuration);
-    return {
+    var syncHrs = Number(src.modelSyncIntervalHours);
+    var hlDays = Number(src.newModelHighlightDays);
+    var scope = (src.modelScope === 'account' || src.modelScope === 'manual') ? src.modelScope : 'all';
+    var out = {
       sound: src.sound === true || src.sound === 'true' || src.sound === 1 || src.sound === '1',
       speed: Number.isFinite(spd) ? clamp(Math.round(spd * 20) / 20, 0.5, 2.0) : DEFAULT_CONFIG.speed,
       allowSkip: src.allowSkip === undefined ? DEFAULT_CONFIG.allowSkip : !!src.allowSkip,
       logoFinish: src.logoFinish === 'gemini' ? 'gemini' : 'official',
-      holdDuration: Number.isFinite(hold) ? clamp(hold, 0, 2.0) : DEFAULT_CONFIG.holdDuration
+      holdDuration: Number.isFinite(hold) ? clamp(hold, 0, 2.0) : DEFAULT_CONFIG.holdDuration,
+      autoDetectModels: src.autoDetectModels === undefined ? DEFAULT_CONFIG.autoDetectModels : !!src.autoDetectModels,
+      modelScope: scope,
+      modelSyncIntervalHours: Number.isFinite(syncHrs) ? clamp(syncHrs, 0, 168) : DEFAULT_CONFIG.modelSyncIntervalHours,
+      highlightNewModels: src.highlightNewModels === undefined ? DEFAULT_CONFIG.highlightNewModels : !!src.highlightNewModels,
+      newModelHighlightDays: Number.isFinite(hlDays) ? clamp(Math.round(hlDays), 1, 30) : DEFAULT_CONFIG.newModelHighlightDays,
+      customModelZ: parseValidZList(src.customModelZ)
     };
+    if (Array.isArray(src.overrideModels)) {
+      out.overrideModels = parseValidZList(src.overrideModels);
+    }
+    if (Array.isArray(src.overrideNewZ)) {
+      out.overrideNewZ = parseValidZList(src.overrideNewZ);
+    }
+    return out;
   }
 
   function detHash(n) {
@@ -170,18 +207,225 @@
     };
   }
 
-  function estimateTableLabelBox(target, cx, cy) {
-    var w = Math.ceil(target.label.length * 7.3 + 32), h = 24, gap = 14;
-    if (target.tableLabelPos === 'top') {
+  function buildLabelCandidate(text, posMode, cx, cy, customX, customY) {
+    var w = Math.ceil(text.length * 7.3 + 32), h = 24, gap = 14;
+    if (posMode === 'right') {
+      var rx = customX !== undefined ? customX : (cx + CELL_SIZE * 0.5 + gap);
+      var ry = customY !== undefined ? customY : (cy - h * 0.5);
       return {
-        x: cx - w * 0.5, y: TABLE_TOP + (CELL_SIZE - h) * 0.5, w: w, h: h,
-        posMode: 'top', stemX: cx, stemYTop: TABLE_TOP + (CELL_SIZE + h) * 0.5 + 2, stemYBot: cy - CELL_SIZE * 0.5 - 4
+        x: rx, y: ry, w: w, h: h, posMode: 'right',
+        stemX1: cx + CELL_SIZE * 0.5 + 4, stemX2: rx - 3, stemY: cy
       };
     }
+    if (posMode === 'left') {
+      var lx = customX !== undefined ? customX : (cx - CELL_SIZE * 0.5 - gap - w);
+      var ly = customY !== undefined ? customY : (cy - h * 0.5);
+      return {
+        x: lx, y: ly, w: w, h: h, posMode: 'left',
+        stemX1: cx - CELL_SIZE * 0.5 - 4, stemX2: lx + w + 3, stemY: cy
+      };
+    }
+    if (posMode === 'top') {
+      var tx = customX !== undefined ? customX : clamp(cx - w * 0.5, 16, STAGE_W - w - 16);
+      var ty = customY !== undefined ? customY : (TABLE_TOP + (CELL_SIZE - h) * 0.5);
+      return {
+        x: tx, y: ty, w: w, h: h, posMode: 'top',
+        stemX: cx, stemYTop: ty + h + 2, stemYBot: cy - CELL_SIZE * 0.5 - 4
+      };
+    }
+    var bx = customX !== undefined ? customX : clamp(cx - w * 0.5, 16, STAGE_W - w - 16);
+    var by = customY !== undefined ? customY : (TABLE_TOP + TABLE_H + gap);
     return {
-      x: cx + CELL_SIZE * 0.5 + gap, y: cy - h * 0.5, w: w, h: h,
-      posMode: 'right', stemX1: cx + CELL_SIZE * 0.5 + 4, stemX2: cx + CELL_SIZE * 0.5 + gap - 3, stemY: cy
+      x: bx, y: by, w: w, h: h, posMode: 'bottom',
+      stemX: cx, stemYTop: cy + CELL_SIZE * 0.5 + 4, stemYBot: by - 2
     };
+  }
+
+  function boxesOverlap(a, b, pad) {
+    var p = pad || 0;
+    return !(a.x + a.w + p <= b.x || b.x + b.w + p <= a.x || a.y + a.h + p <= b.y || b.y + b.h + p <= a.y);
+  }
+
+  function isInsideStage(box) {
+    return box.x >= 16 && box.y >= 16 && (box.x + box.w) <= (STAGE_W - 16) && (box.y + box.h) <= (STAGE_H - 16);
+  }
+
+  function resolveActiveTargets(config, detectedModels) {
+    var classicByZ = {};
+    for (var cg = 0; cg < Data.GEMINI_TARGETS.length; cg++) {
+      classicByZ[Data.GEMINI_TARGETS[cg].z] = Data.GEMINI_TARGETS[cg];
+    }
+
+    var zList = [];
+    var newSet = {};
+    var dm = detectedModels && typeof detectedModels === 'object' ? detectedModels : null;
+
+    if (dm && Array.isArray(dm.newZ)) {
+      var dmNew = parseValidZList(dm.newZ);
+      for (var ni = 0; ni < dmNew.length; ni++) newSet[dmNew[ni]] = true;
+    }
+
+    if (Array.isArray(config.overrideModels) && config.overrideModels.length > 0) {
+      zList = config.overrideModels.slice(0, 24);
+      newSet = {};
+      if (Array.isArray(config.overrideNewZ)) {
+        for (var oi = 0; oi < config.overrideNewZ.length; oi++) newSet[config.overrideNewZ[oi]] = true;
+      }
+    } else if (config.modelScope === 'manual' && config.customModelZ.length > 0) {
+      zList = config.customModelZ.slice(0, 24);
+      var baseSet = {};
+      for (var bi = 0; bi < BASELINE_Z.length; bi++) baseSet[BASELINE_Z[bi]] = true;
+      for (var mi = 0; mi < zList.length; mi++) {
+        if (!baseSet[zList[mi]]) newSet[zList[mi]] = true;
+      }
+    } else if (config.autoDetectModels && dm) {
+      var rawList = config.modelScope === 'account'
+        ? (Array.isArray(dm.accountZ) && dm.accountZ.length > 0 ? dm.accountZ : null)
+        : (Array.isArray(dm.allZ) && dm.allZ.length > 0 ? dm.allZ : null);
+      if (!rawList && Array.isArray(dm.models) && dm.models.length > 0) {
+        rawList = dm.models.map(function (m) { return m && m.z; });
+      }
+      zList = parseValidZList(rawList).slice(0, 24);
+    }
+
+    if (zList.length === 0) {
+      zList = [1, 6, 2, 10];
+      newSet = {};
+    }
+
+    var isClassic4 = zList.length === 4 &&
+      zList.indexOf(1) >= 0 && zList.indexOf(2) >= 0 &&
+      zList.indexOf(6) >= 0 && zList.indexOf(10) >= 0;
+
+    if (isClassic4) {
+      zList = [1, 6, 2, 10];
+    } else {
+      zList = zList.slice().sort(function (a, b) {
+        var ea = Data.getElementByZ(a), eb = Data.getElementByZ(b);
+        var da = ea ? (ea.col * 0.65 + ea.row * 1.15) : a;
+        var db = eb ? (eb.col * 0.65 + eb.row * 1.15) : b;
+        return da !== db ? da - db : a - b;
+      });
+    }
+
+    var targets = [];
+    for (var i = 0; i < zList.length; i++) {
+      var z = zList[i];
+      var el = Data.getElementByZ(z);
+      if (!el) continue;
+      var cm = classicByZ[z] || null;
+      var colorT = isClassic4 && cm
+        ? cm.colorT
+        : (zList.length === 1 ? 0.5 : (0.08 + (i / (zList.length - 1)) * 0.88));
+      var h1 = detHash(z * 1.37 + 0.5);
+      var h2 = detHash(z * 2.13 + 0.9);
+      var h3 = detHash(z * 3.11 + 1.7);
+      targets.push({
+        z: z,
+        label: cm ? cm.label : ('Gemini ' + el.name),
+        tableLabelPos: cm ? cm.tableLabelPos : null,
+        starTip: cm ? cm.starTip : null,
+        colorT: colorT,
+        liftPx: cm ? cm.liftPx : (9.0 + h1 * 4.5),
+        tiltDeg: cm ? cm.tiltDeg : ((h2 < 0.5 ? -1 : 1) * (4.5 + h3 * 1.1)),
+        order: i,
+        isNew: !!(config.highlightNewModels && newSet[z])
+      });
+    }
+    if (targets.length === 0) return Data.GEMINI_TARGETS.slice();
+    return targets;
+  }
+
+  function planTableLabels(geminiItems, allItems) {
+    var cellRects = new Array(allItems.length);
+    for (var i = 0; i < allItems.length; i++) {
+      var c = allItems[i];
+      cellRects[i] = {
+        z: c.z,
+        x: c.homeX - CELL_SIZE * 0.5,
+        y: c.homeY - CELL_SIZE * 0.5,
+        w: CELL_SIZE,
+        h: CELL_SIZE
+      };
+    }
+
+    var placedBoxes = [];
+    var labels = [];
+
+    function fits(box, skipZ) {
+      if (!isInsideStage(box)) return false;
+      for (var ci = 0; ci < cellRects.length; ci++) {
+        if (cellRects[ci].z === skipZ) continue;
+        if (boxesOverlap(box, cellRects[ci], 3)) return false;
+      }
+      for (var pi = 0; pi < placedBoxes.length; pi++) {
+        if (boxesOverlap(box, placedBoxes[pi], 6)) return false;
+      }
+      return true;
+    }
+
+    for (var gi = 0; gi < geminiItems.length; gi++) {
+      var gm = geminiItems[gi], tm = gm.gemini;
+      var cx = gm.homeX, cy = gm.homeY;
+      var candidates = [];
+
+      if (tm.tableLabelPos) {
+        candidates.push(buildLabelCandidate(tm.label, tm.tableLabelPos, cx, cy));
+      }
+      candidates.push(buildLabelCandidate(tm.label, 'right', cx, cy));
+      candidates.push(buildLabelCandidate(tm.label, 'left', cx, cy));
+
+      var topYs = [TABLE_TOP + (CELL_SIZE - 24) * 0.5, TABLE_TOP - 30, TABLE_TOP - 60, TABLE_TOP - 90, TABLE_TOP - 120, 18];
+      for (var ti = 0; ti < topYs.length; ti++) {
+        candidates.push(buildLabelCandidate(tm.label, 'top', cx, cy, undefined, topYs[ti]));
+      }
+      var botBase = TABLE_TOP + TABLE_H + 14;
+      var botYs = [botBase, botBase + 30, botBase + 60, botBase + 90, STAGE_H - 42];
+      for (var bi = 0; bi < botYs.length; bi++) {
+        candidates.push(buildLabelCandidate(tm.label, 'bottom', cx, cy, undefined, botYs[bi]));
+      }
+
+      var chosen = null;
+      for (var ki = 0; ki < candidates.length; ki++) {
+        if (fits(candidates[ki], gm.z)) { chosen = candidates[ki]; break; }
+      }
+
+      if (!chosen) {
+        // Fallback: shift horizontally across top/bottom margin lanes until strictly collision-free
+        var preferTop = (cy <= CY);
+        var wEst = Math.ceil(tm.label.length * 7.3 + 32);
+        var lanes = preferTop
+          ? [TABLE_TOP - 30, TABLE_TOP - 60, TABLE_TOP - 90, TABLE_TOP - 120, botBase, botBase + 30, botBase + 60]
+          : [botBase, botBase + 30, botBase + 60, TABLE_TOP - 30, TABLE_TOP - 60, TABLE_TOP - 90, TABLE_TOP - 120];
+        var shifts = [0, -80, 80, -160, 160, -240, 240, -340, 340, -440, 440, -540, 540];
+        outer:
+        for (var li = 0; li < lanes.length; li++) {
+          var laneY = lanes[li];
+          var mode = laneY < TABLE_TOP ? 'top' : 'bottom';
+          for (var si = 0; si < shifts.length; si++) {
+            var sx = clamp(cx - wEst * 0.5 + shifts[si], 16, STAGE_W - wEst - 16);
+            var cand = buildLabelCandidate(tm.label, mode, cx, cy, sx, laneY);
+            if (fits(cand, gm.z)) { chosen = cand; break outer; }
+          }
+        }
+      }
+
+      if (!chosen) {
+        chosen = buildLabelCandidate(tm.label, cy <= CY ? 'top' : 'bottom', cx, cy, 16, cy <= CY ? 18 : STAGE_H - 42);
+      }
+
+      placedBoxes.push(chosen);
+      labels.push({
+        z: gm.z,
+        text: tm.label,
+        colorT: tm.colorT,
+        lightStart: gm.lightStart,
+        isNew: !!gm.isNew,
+        box: chosen
+      });
+    }
+
+    return labels;
   }
 
   // Generate 74 evenly arc-length-spaced perimeter slots around Gemini 4-pointed star (avoiding the 4 tip anchors)
@@ -238,11 +482,12 @@
   }
 
   // Build deterministic 9.60s scene plan (ALL 118 elements converge into the center Gemini Star!)
-  function buildScenePlan(rawConfig) {
+  function buildScenePlan(rawConfig, detectedModels) {
     var config = sanitizeConfig(rawConfig);
+    var activeTargets = resolveActiveTargets(config, detectedModels);
     var geminiByZ = {};
-    for (var g = 0; g < Data.GEMINI_TARGETS.length; g++) {
-      geminiByZ[Data.GEMINI_TARGETS[g].z] = Data.GEMINI_TARGETS[g];
+    for (var g = 0; g < activeTargets.length; g++) {
+      geminiByZ[activeTargets[g].z] = activeTargets[g];
     }
 
     var items = [], ordinaryItems = [], geminiItems = [];
@@ -257,6 +502,7 @@
         distFromCenter: Math.hypot(home.x - CX, home.y - CY),
         appearRank: 0, appearDelay: 0,
         isGemini: !!targetMeta, gemini: targetMeta,
+        isNew: !!(targetMeta && targetMeta.isNew),
         role: targetMeta ? 'starTip' : 'outline',
         liftDelay: 0,
         liftPx: targetMeta ? targetMeta.liftPx : (12 + h1 * 12),
@@ -283,41 +529,85 @@
       revealOrder[r].appearDelay = (r / (revealOrder.length - 1)) * cellStaggerSpan;
     }
 
-    // Assign the 4 Gemini elements to the 4 exact Gemini Star tips
+    // Assign dynamic Gemini elements to the 4 star tips first, then symmetric extra contour landmarks
     geminiItems.sort(function (a, b) { return a.gemini.order - b.gemini.order; });
+    var geminiStagger = geminiItems.length <= 4
+      ? TIMING.GEMINI_STAGGER
+      : Math.min(TIMING.GEMINI_STAGGER, 0.38 / Math.max(1, geminiItems.length - 1));
+    var usedU = {};
     var reservedU = [];
-    var tableLabels = [];
+    var assignedLandmarks = new Array(geminiItems.length);
+
+    for (var g1 = 0; g1 < geminiItems.length; g1++) {
+      var tm1 = geminiItems[g1].gemini;
+      if (tm1.starTip && Data.STAR_LANDMARKS[tm1.starTip] !== undefined) {
+        var prefU = Data.STAR_LANDMARKS[tm1.starTip];
+        if (!usedU[prefU]) {
+          usedU[prefU] = true;
+          assignedLandmarks[g1] = prefU;
+        }
+      }
+    }
+
+    var primaryPool = [
+      Data.STAR_LANDMARKS.topTip,
+      Data.STAR_LANDMARKS.leftTip,
+      Data.STAR_LANDMARKS.bottomTip,
+      Data.STAR_LANDMARKS.rightTip
+    ].filter(function (u) { return !usedU[u]; });
+    var extraPool = (Data.EXTRA_STAR_LANDMARKS || []).slice();
+
+    function pickNearestLandmark(homeAngle, pool) {
+      var bestIdx = 0, bestDiff = Infinity;
+      for (var pi = 0; pi < pool.length; pi++) {
+        var sp = Data.sampleStarAtFraction(pool[pi]);
+        var diff = Math.abs(shortestAngleDiff(homeAngle, Math.atan2(sp.y, sp.x)));
+        if (diff < bestDiff) { bestDiff = diff; bestIdx = pi; }
+      }
+      return pool.splice(bestIdx, 1)[0];
+    }
+
+    for (var g2 = 0; g2 < geminiItems.length; g2++) {
+      if (assignedLandmarks[g2] !== undefined) continue;
+      if (primaryPool.length > 0) {
+        assignedLandmarks[g2] = pickNearestLandmark(geminiItems[g2].homeAngle, primaryPool);
+      } else if (extraPool.length > 0) {
+        assignedLandmarks[g2] = pickNearestLandmark(geminiItems[g2].homeAngle, extraPool);
+      } else {
+        assignedLandmarks[g2] = (g2 / Math.max(1, geminiItems.length));
+      }
+    }
+
     for (var gi = 0; gi < geminiItems.length; gi++) {
       var gm = geminiItems[gi], tm = gm.gemini;
-      var tipU = Data.STAR_LANDMARKS[tm.starTip];
+      var tipU = assignedLandmarks[gi];
       reservedU.push(tipU);
       var s = Data.sampleStarAtFraction(tipU);
-      gm.lightStart = TIMING.GEMINI_START + tm.order * TIMING.GEMINI_STAGGER;
-      gm.liftDelay = tm.order * 0.025;
+      gm.lightStart = TIMING.GEMINI_START + tm.order * geminiStagger;
+      gm.liftDelay = Math.min(0.18, tm.order * 0.025);
       gm.slot = {
         layer: 'outline', u: tipU,
         x: LOGO_CENTER_X + s.x * STAR_RADIUS, y: LOGO_CENTER_Y + s.y * STAR_RADIUS,
         tx: s.tx, ty: s.ty, angle: Math.atan2(s.y, s.x)
       };
-      gm.flightStartT = TIMING.OUTLINE_START - 0.14 + tm.order * 0.03;
+      gm.flightStartT = TIMING.OUTLINE_START - 0.14 + Math.min(0.16, tm.order * 0.03);
       gm.flightEndT = TIMING.OUTLINE_END - 0.04;
-      tableLabels.push({
-        z: gm.z, text: tm.label, colorT: tm.colorT, lightStart: gm.lightStart,
-        box: estimateTableLabelBox(tm, gm.homeX, gm.homeY)
-      });
     }
 
-    // Partition 114 ordinary elements into Wave A (74 star outline) & Wave B (40 star interior fill)
+    var tableLabels = planTableLabels(geminiItems, items);
+
+    // Partition remaining ordinary elements dynamically into Wave A (star outline) & Wave B (interior fill)
     var byDist = ordinaryItems.slice().sort(function (a, b) {
       return a.distFromCenter !== b.distFromCenter ? a.distFromCenter - b.distFromCenter : a.z - b.z;
     });
-    var interiorItems = byDist.slice(0, Data.STAR_INTERIOR_SLOTS.length);
-    var outlineItems = byDist.slice(Data.STAR_INTERIOR_SLOTS.length);
+    var interiorCount = Math.min(Data.STAR_INTERIOR_SLOTS.length, Math.max(0, ordinaryItems.length - 20));
+    var interiorItems = byDist.slice(0, interiorCount);
+    var outlineItems = byDist.slice(interiorCount);
     for (var ii = 0; ii < interiorItems.length; ii++) interiorItems[ii].role = 'interior';
     for (var oi = 0; oi < outlineItems.length; oi++) outlineItems[oi].role = 'outline';
 
     assignByAngularMatch(outlineItems, generateStarOutlineSlots(reservedU, outlineItems.length));
-    assignByAngularMatch(interiorItems, generateStarInteriorSlots());
+    assignByAngularMatch(interiorItems, generateStarInteriorSlots().slice(0, interiorItems.length));
 
     // Precompute smooth non-crossing Bezier trajectories for ALL 118 elements into the center Gemini Star
     for (var bi = 0; bi < items.length; bi++) {
@@ -570,13 +860,15 @@
 
       cells[i] = {
         z: it.z, sym: it.sym, row: it.row, col: it.col, role: it.role,
-        isGemini: it.isGemini, colorT: it.isGemini ? it.gemini.colorT : 0,
+        isGemini: it.isGemini, isNew: !!it.isNew, colorT: it.isGemini ? it.gemini.colorT : 0,
         ordinaryTone: it.ordinaryTone,
         x: x, y: y, rot: rot, scaleX: scaleX, scaleY: scaleY, cornerRadius: cornerRadius,
         alpha: appearP * particleFadeOut,
         brightness: it.isGemini ? 1.0 : globalOrdinaryBrightness,
         igniteGlow: it.isGemini ? igniteGlow * (1 - lightP) : igniteGlow,
         lightP: lightP, seepP: lightP, breath: breath,
+        newIgnitionRingP: it.isNew ? norm01(t, it.lightStart + 0.08, it.lightStart + 0.62) : 0,
+        newSparkleAlpha: it.isNew ? clamp(lightP * symbolAlpha * (0.76 + 0.24 * Math.sin(Math.max(0, t - it.lightStart) * 5.2)), 0, 1) : 0,
         borderWidth: borderWidth, borderAlpha: borderAlpha,
         symbolAlpha: symbolAlpha, cellFillAlpha: cellFillAlpha, nodeAlpha: nodeAlpha,
         flightP: flightP
@@ -590,10 +882,10 @@
       var inA = easeOutCubic(norm01(t, lb.lightStart + 0.04, lb.lightStart + 0.26));
       var outA = 1 - easeInOutCubic(norm01(t, TIMING.LIFT_START, TIMING.LIFT_START + 0.20));
       labels[li] = {
-        z: lb.z, text: lb.text, colorT: lb.colorT, box: lb.box,
+        z: lb.z, text: lb.text, colorT: lb.colorT, isNew: !!lb.isNew, box: lb.box,
         alpha: inA * outA,
-        offsetX: (1 - inA) * (lb.box.posMode === 'right' ? -6 : 0),
-        offsetY: (1 - inA) * (lb.box.posMode === 'top' ? 5 : 0) - (1 - outA) * 4
+        offsetX: (1 - inA) * (lb.box.posMode === 'right' ? -6 : (lb.box.posMode === 'left' ? 6 : 0)),
+        offsetY: (1 - inA) * (lb.box.posMode === 'top' ? 5 : (lb.box.posMode === 'bottom' ? -5 : 0)) - (1 - outA) * 4
       };
     }
 
@@ -1018,6 +1310,20 @@
       }
     }
 
+    if (cell.isNew && cell.newIgnitionRingP > 0.01 && cell.newIgnitionRingP < 0.99 && cell.cellFillAlpha > 0.2) {
+      var ringPad = easeOutCubic(cell.newIgnitionRingP) * 7.5;
+      var ringAlpha = (1 - cell.newIgnitionRingP) * 0.56 * a * cell.cellFillAlpha;
+      if (ringAlpha > 0.01) {
+        ctx.save();
+        ctx.globalAlpha = clamp(ringAlpha, 0, 1);
+        ctx.strokeStyle = makeGeminiTileGradient(ctx, half + ringPad, cell.breath);
+        ctx.lineWidth = 1.1;
+        roundRectPath(ctx, -half - ringPad, -half - ringPad, CELL_SIZE + ringPad * 2, CELL_SIZE + ringPad * 2, cell.cornerRadius + ringPad * 0.45);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
     if (cell.symbolAlpha > 0.01) {
       var txtA = a * cell.symbolAlpha, br = clamp(cell.brightness, 0.35, 1.0), ig2 = cell.igniteGlow || 0;
       var numOp = cell.isGemini ? lerp(0.56, 0.92, cell.lightP) * txtA : ((0.54 * br + 0.28 * ig2) * txtA);
@@ -1030,7 +1336,33 @@
       ctx.font = (cell.isGemini ? '600 ' : '500 ') + '15.5px "SF Pro Display", "Segoe UI", "Inter", system-ui, sans-serif';
       ctx.fillStyle = cell.isGemini ? 'rgba(248, 250, 255,' + clamp(symOp, 0, 1).toFixed(3) + ')' : 'rgba(216, 224, 236,' + clamp(symOp, 0, 1).toFixed(3) + ')';
       ctx.fillText(cell.sym, 0, 5.5);
+
+      if (cell.isNew && cell.newSparkleAlpha > 0.02) {
+        drawMicroSparkle(ctx, half - 7.5, -half + 8.0, 3.4, a * cell.newSparkleAlpha);
+      }
     }
+    ctx.restore();
+  }
+
+  function drawMicroSparkle(ctx, cx, cy, r, alpha) {
+    if (alpha <= 0.01) return;
+    var waist = r * 0.24;
+    ctx.save();
+    ctx.globalAlpha = clamp(alpha, 0, 1);
+    var halo = ctx.createRadialGradient(cx, cy, 0, cx, cy, r * 2.1);
+    halo.addColorStop(0.0, 'rgba(182, 152, 240, 0.55)');
+    halo.addColorStop(1.0, 'rgba(182, 152, 240, 0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath(); ctx.arc(cx, cy, r * 2.1, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r);
+    ctx.quadraticCurveTo(cx + waist, cy - waist, cx + r, cy);
+    ctx.quadraticCurveTo(cx + waist, cy + waist, cx, cy + r);
+    ctx.quadraticCurveTo(cx - waist, cy + waist, cx - r, cy);
+    ctx.quadraticCurveTo(cx - waist, cy - waist, cx, cy - r);
+    ctx.closePath();
+    ctx.fill();
     ctx.restore();
   }
 
@@ -1039,12 +1371,32 @@
     var b = label.box, c = Data.sampleGeminiColor(label.colorT);
     ctx.save(); ctx.globalAlpha = label.alpha; ctx.translate(label.offsetX || 0, label.offsetY || 0);
     ctx.strokeStyle = 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',0.55)'; ctx.lineWidth = 1; ctx.beginPath();
-    if (b.posMode === 'top') { ctx.moveTo(b.stemX, b.stemYBot); ctx.lineTo(b.stemX, b.stemYTop); }
-    else { ctx.moveTo(b.stemX1, b.stemY); ctx.lineTo(b.stemX2, b.stemY); }
+    if (b.posMode === 'top' || b.posMode === 'bottom') {
+      var targetY = b.posMode === 'top' ? b.stemYTop : b.stemYBot;
+      if (b.stemX >= b.x + 6 && b.stemX <= b.x + b.w - 6) {
+        ctx.moveTo(b.stemX, b.posMode === 'top' ? b.stemYBot : b.stemYTop);
+        ctx.lineTo(b.stemX, targetY);
+      } else {
+        var midYElbow = b.y + b.h * 0.5;
+        var edgeX = b.stemX < b.x ? (b.x - 3) : (b.x + b.w + 3);
+        ctx.moveTo(b.stemX, b.posMode === 'top' ? b.stemYBot : b.stemYTop);
+        ctx.lineTo(b.stemX, midYElbow);
+        ctx.lineTo(edgeX, midYElbow);
+      }
+    } else {
+      ctx.moveTo(b.stemX1, b.stemY); ctx.lineTo(b.stemX2, b.stemY);
+    }
     ctx.stroke();
     var dotX = b.x + 6, midY = b.y + b.h * 0.5;
-    ctx.fillStyle = 'rgb(' + c[0] + ',' + c[1] + ',' + c[2] + ')';
-    ctx.beginPath(); ctx.arc(dotX, midY, 2.75, 0, Math.PI * 2); ctx.fill();
+    if (label.isNew) {
+      ctx.strokeStyle = 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',0.34)';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath(); ctx.arc(dotX, midY, 6.2, 0, Math.PI * 2); ctx.stroke();
+      drawMicroSparkle(ctx, dotX, midY, 3.8, 1);
+    } else {
+      ctx.fillStyle = 'rgb(' + c[0] + ',' + c[1] + ',' + c[2] + ')';
+      ctx.beginPath(); ctx.arc(dotX, midY, 2.75, 0, Math.PI * 2); ctx.fill();
+    }
     ctx.font = '500 12.5px "SF Pro Display", "Segoe UI", "Inter", system-ui, sans-serif';
     ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
     ctx.fillStyle = 'rgba(232, 239, 252, 0.94)';

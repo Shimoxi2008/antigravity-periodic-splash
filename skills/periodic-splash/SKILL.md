@@ -14,6 +14,7 @@ This skill belongs to the `antigravity-periodic-splash` Antigravity plugin. All 
 - **Host-adaptive rendering (no forced app F11)**: `index.html` scales the `1440×810` logical stage isotropically via `ResizeObserver` across any display ratio with zero clipping. The real Antigravity window keeps its saved maximized/restored state (F11 is only sent when `-TrueFullscreen` is explicitly passed).
 - **Instant `Esc` exit**: Supports `Esc` / `Space` / `Enter` / click / top-right `ESC 退出` pill (with Win32 `GetAsyncKeyState(VK_ESCAPE)` fallback so `Esc` always exits immediately).
 - **Deterministic & restrained**: Zero `Math.random()`, exact 118 IUPAC elements, muted by default (`sound: false`).
+- **Auto-detects official Google Gemini element models (zero startup latency)**: Defaults to `modelScope: 'all'` (merging local `agy models` CLI with `https://antigravity.google/docs/models.md` and `https://antigravity.google/api/releases.json` into `detected-models.js`). Startup reads the local cache instantaneously and spawns `node model-sync.mjs --if-stale --quiet` detached only when stale. Newly discovered models receive a restrained hairline ignition ring and corner 4-pointed micro-sparkle (no extra text).
 
 ## Workflows
 
@@ -42,15 +43,25 @@ node "<PLUGIN_ROOT>\studio-server.mjs"
 
 Open `http://127.0.0.1:4193/studio.html` to toggle audio, skip behavior, speed, `holdDuration`, `logoFinish` (`official` / `gemini`), test window sizes, scrub all phases of the `9.60s` sequence, and persist settings directly to `splash-config.js`.
 
-### 4. Configure Directly via `splash-config.js`
+### 4. Refresh Model Detection Manually or Configure via `splash-config.js`
+
+```powershell
+node "<PLUGIN_ROOT>\model-sync.mjs" --force
+```
 
 ```js
 window.ANTIGRAVITY_PERIODIC_SPLASH_CONFIG = {
-  sound: false,           // true | false (muted by default)
-  speed: 1,               // 0.5 .. 2.0
-  allowSkip: true,        // Esc / Space / Enter / click / top-right ESC 退出 pill
-  logoFinish: 'official', // 'official' | 'gemini'
-  holdDuration: 0.15      // quiet hold (seconds) after 9.60s before close
+  sound: false,              // true | false (muted by default)
+  speed: 1,                  // 0.5 .. 2.0
+  allowSkip: true,           // Esc / Space / Enter / click / top-right ESC 退出 pill
+  logoFinish: 'official',    // 'official' | 'gemini'
+  holdDuration: 0.15,        // quiet hold (seconds) after 9.60s before close
+  autoDetectModels: true,    // read detected-models.js at launch & refresh detached when stale
+  modelScope: 'all',         // 'all' (official docs + releases + CLI) | 'account' (CLI only) | 'manual'
+  modelSyncIntervalHours: 6, // background sync cooldown
+  highlightNewModels: true,  // subtle hairline pulse ring + micro-sparkle for newly discovered models
+  newModelHighlightDays: 7,  // highlight duration in days
+  customModelZ: []           // atomic numbers when modelScope is 'manual'
 };
 ```
 

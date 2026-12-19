@@ -60,6 +60,7 @@
   <canvas id="stage"></canvas>
   <button id="skip-btn" type="button" aria-label="按 ESC 退出启动动画">ESC 退出</button>
   <script src="./splash-config.js"></script>
+  <script src="./detected-models.js"></script>
   <script src="./periodic-data.js"></script>
   <script src="./splash-engine.js"></script>
   <script>
@@ -77,11 +78,19 @@
       }
 
       var baseCfg = window.ANTIGRAVITY_PERIODIC_SPLASH_CONFIG || {};
+      var detectedModels = window.ANTIGRAVITY_PERIODIC_SPLASH_MODELS || null;
       var cfgInput = Object.assign({}, Engine.DEFAULT_CONFIG, baseCfg);
       if (params.has('sound')) cfgInput.sound = params.get('sound') === '1' || params.get('sound') === 'true';
       if (params.has('speed')) cfgInput.speed = Number(params.get('speed'));
       if (params.has('logoFinish')) cfgInput.logoFinish = params.get('logoFinish');
       if (params.has('holdDuration')) cfgInput.holdDuration = Number(params.get('holdDuration'));
+      if (params.has('modelScope')) cfgInput.modelScope = params.get('modelScope');
+      if (params.has('models')) {
+        cfgInput.overrideModels = params.get('models').split(',').map(Number).filter(Number.isInteger);
+      }
+      if (params.has('new')) {
+        cfgInput.overrideNewZ = params.get('new').split(',').map(Number).filter(Number.isInteger);
+      }
       var config = Engine.sanitizeConfig(cfgInput);
 
       var stage = document.getElementById('stage');
@@ -91,7 +100,7 @@
         Math.max(1, document.documentElement.clientWidth || window.innerWidth),
         Math.max(1, document.documentElement.clientHeight || window.innerHeight)
       );
-      var plan = Engine.buildScenePlan(config);
+      var plan = Engine.buildScenePlan(config, detectedModels);
       var audio = Engine.createAudioController(config.sound);
 
       var staticT = params.has('t') ? Number(params.get('t')) : null;
@@ -209,8 +218,12 @@
         if (!msg || typeof msg !== 'object') return;
         if (msg.type === 'periodic-splash:config' && msg.config) {
           config = Engine.sanitizeConfig(Object.assign({}, config, msg.config));
-          plan = Engine.buildScenePlan(config);
+          plan = Engine.buildScenePlan(config, detectedModels);
           audio.reset(config.sound);
+          drawAt(currentT);
+        } else if (msg.type === 'periodic-splash:models' && msg.models) {
+          detectedModels = msg.models;
+          plan = Engine.buildScenePlan(config, detectedModels);
           drawAt(currentT);
         } else if (msg.type === 'periodic-splash:seek' && Number.isFinite(Number(msg.t))) {
           if (rafId) cancelAnimationFrame(rafId);

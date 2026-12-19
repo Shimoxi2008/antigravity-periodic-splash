@@ -41,6 +41,8 @@ $items = @(
   'assets',
   'skills',
   'periodic-data.js',
+  'detected-models.js',
+  'model-sync.mjs',
   'splash-engine.js',
   'splash-config.js',
   'index.html',
@@ -75,9 +77,9 @@ foreach ($item in $items) {
   if (-not (Test-Path -LiteralPath $srcPath)) { continue }
 
   $dstPath = Join-Path $targetDir $item
-  # Preserve existing user splash-config.js on upgrade
-  if ($item -eq 'splash-config.js' -and (Test-Path -LiteralPath $dstPath)) {
-    Write-Host '[antigravity-periodic-splash] Keeping existing user splash-config.js'
+  # Preserve existing user splash-config.js and detected-models.js on upgrade
+  if (($item -eq 'splash-config.js' -or $item -eq 'detected-models.js') -and (Test-Path -LiteralPath $dstPath)) {
+    Write-Host "[antigravity-periodic-splash] Keeping existing user $item"
     continue
   }
 
@@ -90,6 +92,18 @@ foreach ($item in $items) {
 }
 
 Write-Host '[antigravity-periodic-splash] Plugin installed cleanly!'
+
+# Best-effort initial live sync of published Google Antigravity element models
+$syncScriptPath = Join-Path $targetDir 'model-sync.mjs'
+$nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+if ($nodeCmd -and $nodeCmd.Source -and (Test-Path -LiteralPath $syncScriptPath)) {
+  try {
+    & $nodeCmd.Source $syncScriptPath --force --quiet
+    if ($LASTEXITCODE -eq 0) {
+      Write-Host '[antigravity-periodic-splash] Synced official Google Gemini element models'
+    }
+  } catch {}
+}
 
 if ($WithShortcut) {
   Write-Host '[antigravity-periodic-splash] Updating Desktop & Start Menu shortcuts (non-invasive pre-launch)...'

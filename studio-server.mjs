@@ -7,6 +7,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readCachedModels, syncModels, acknowledgeNewModels } from './model-sync.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const CONFIG_PATH = path.join(ROOT, 'splash-config.js');
@@ -17,19 +18,48 @@ const DEFAULTS = {
   speed: 1,
   allowSkip: true,
   logoFinish: 'official',
-  holdDuration: 0.15
+  holdDuration: 0.15,
+  autoDetectModels: true,
+  modelScope: 'all',
+  modelSyncIntervalHours: 6,
+  highlightNewModels: true,
+  newModelHighlightDays: 7,
+  customModelZ: []
 };
+
+function parseValidZList(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const n = Number(item);
+    if (Number.isInteger(n) && n >= 1 && n <= 118 && !seen.has(n)) {
+      seen.add(n);
+      out.push(n);
+    }
+  }
+  return out;
+}
 
 function normalize(input) {
   const src = input && typeof input === 'object' ? input : {};
   const spd = Number(src.speed);
   const hold = Number(src.holdDuration);
+  const syncHrs = Number(src.modelSyncIntervalHours);
+  const hlDays = Number(src.newModelHighlightDays);
+  const scope = (src.modelScope === 'account' || src.modelScope === 'manual') ? src.modelScope : 'all';
   return {
     sound: src.sound === true || src.sound === 'true' || src.sound === 1 || src.sound === '1',
     speed: Number.isFinite(spd) ? Math.round(Math.min(2.0, Math.max(0.5, spd)) * 20) / 20 : DEFAULTS.speed,
     allowSkip: src.allowSkip === undefined ? DEFAULTS.allowSkip : !!src.allowSkip,
     logoFinish: src.logoFinish === 'gemini' ? 'gemini' : 'official',
-    holdDuration: Number.isFinite(hold) ? Math.round(Math.min(2.0, Math.max(0, hold)) * 20) / 20 : DEFAULTS.holdDuration
+    holdDuration: Number.isFinite(hold) ? Math.round(Math.min(2.0, Math.max(0, hold)) * 20) / 20 : DEFAULTS.holdDuration,
+    autoDetectModels: src.autoDetectModels === undefined ? DEFAULTS.autoDetectModels : !!src.autoDetectModels,
+    modelScope: scope,
+    modelSyncIntervalHours: Number.isFinite(syncHrs) ? Math.min(168, Math.max(0, syncHrs)) : DEFAULTS.modelSyncIntervalHours,
+    highlightNewModels: src.highlightNewModels === undefined ? DEFAULTS.highlightNewModels : !!src.highlightNewModels,
+    newModelHighlightDays: Number.isFinite(hlDays) ? Math.min(30, Math.max(1, Math.round(hlDays))) : DEFAULTS.newModelHighlightDays,
+    customModelZ: parseValidZList(src.customModelZ)
   };
 }
 
@@ -95,6 +125,40 @@ const server = http.createServer((req, res) => {
       });
       return;
     }
+  }
+
+  if (urlPath === '/api/models' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ ok: true, models: readCachedModels(ROOT) }));
+    return;
+  }
+
+  if (urlPath === '/api/models/sync' && req.method === 'POST') {
+    const cfg = readConfig();
+    syncModels({
+      rootDir: ROOT,
+      scope: cfg.modelScope === 'account' ? 'account' : 'all',
+      force: true
+    }).then((models) => {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ ok: true, models }));
+    }).catch((err) => {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, error: String(err && err.message ? err.message : err) }));
+    });
+    return;
+  }
+
+  if (urlPath === '/api/models/ack-new' && req.method === 'POST') {
+    try {
+      const models = acknowledgeNewModels(ROOT);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ ok: true, models }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, error: String(err && err.message ? err.message : err) }));
+    }
+    return;
   }
 
   const rel = urlPath === '/' ? 'studio.html' : urlPath.replace(/^\/+/, '');

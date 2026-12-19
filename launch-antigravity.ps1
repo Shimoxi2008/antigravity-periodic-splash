@@ -273,12 +273,15 @@ function Get-AntigravityMainHandle {
   return [IntPtr]::Zero
 }
 
-# Parse splash-config.js for speed, holdDuration, sound, and allowSkip
-$cfgSound     = $false
-$cfgAllowSkip = $true
-$cfgSpeed     = 1.0
-$cfgHold      = 0.15
-$inv          = [System.Globalization.CultureInfo]::InvariantCulture
+# Parse splash-config.js for speed, holdDuration, sound, allowSkip, and model auto-detection
+$cfgSound      = $false
+$cfgAllowSkip  = $true
+$cfgSpeed      = 1.0
+$cfgHold       = 0.15
+$cfgAutoDetect = $true
+$cfgModelScope = 'all'
+$cfgSyncHours  = 6.0
+$inv           = [System.Globalization.CultureInfo]::InvariantCulture
 
 if (Test-Path -LiteralPath $ResolvedCfgPath) {
   try {
@@ -288,6 +291,16 @@ if (Test-Path -LiteralPath $ResolvedCfgPath) {
     }
     if ($cfgRaw -match '"?allowSkip"?\s*:\s*(true|false)') {
       $cfgAllowSkip = ($Matches[1] -eq 'true')
+    }
+    if ($cfgRaw -match '"?autoDetectModels"?\s*:\s*(true|false)') {
+      $cfgAutoDetect = ($Matches[1] -eq 'true')
+    }
+    if ($cfgRaw -match '"?modelScope"?\s*:\s*[''"](all|account|manual)[''"]') {
+      $cfgModelScope = $Matches[1]
+    }
+    if ($cfgRaw -match '"?modelSyncIntervalHours"?\s*:\s*([0-9]+(?:\.[0-9]+)?)') {
+      $parsedSync = [double]::Parse($Matches[1], $inv)
+      if ($parsedSync -ge 0.0 -and $parsedSync -le 168.0) { $cfgSyncHours = $parsedSync }
     }
     if ($cfgRaw -match '"?speed"?\s*:\s*([0-9]+(?:\.[0-9]+)?)') {
       $parsedSpeed = [double]::Parse($Matches[1], $inv)
@@ -375,6 +388,9 @@ if ($DryRun) {
     sound                     = [bool]$useSound
     allowSkip                 = [bool]$cfgAllowSkip
     disableTranslate          = $true
+    autoDetectModels          = [bool]$cfgAutoDetect
+    modelScope                = $cfgModelScope
+    modelSyncIntervalHours    = $cfgSyncHours
     hideFromTaskbar           = (-not $splashFullscreen)
   }
   Write-Output ($dryObj | ConvertTo-Json -Compress)
@@ -502,6 +518,32 @@ try {
     $agyArgs = @('--remote-debugging-port=0')
     if ($isMaximized) { $agyArgs += '--start-maximized' }
     Start-Process -FilePath $AntigravityExe -ArgumentList $agyArgs
+  }
+
+  # 2b. Detached background model discovery when cache is missing/stale (zero splash latency)
+  if ($cfgAutoDetect -and $cfgSyncHours -gt 0 -and $cfgModelScope -ne 'manual') {
+    $syncScript = Join-Path $SplashDir 'model-sync.mjs'
+    $cacheFile  = Join-Path $SplashDir 'detected-models.js'
+    if (Test-Path -LiteralPath $syncScript) {
+      $isStale = $true
+      if (Test-Path -LiteralPath $cacheFile) {
+        try {
+          $ageHours = ([DateTime]::UtcNow - (Get-Item -LiteralPath $cacheFile).LastWriteTimeUtc).TotalHours
+          $cacheRaw = Get-Content -LiteralPath $cacheFile -Raw -Encoding UTF8
+          if ($ageHours -lt $cfgSyncHours -and $cacheRaw -notmatch '"updatedAt"\s*:\s*""') {
+            $isStale = $false
+          }
+        } catch {}
+      }
+      if ($isStale) {
+        $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+        if ($nodeCmd -and $nodeCmd.Source) {
+          try {
+            Start-Process -FilePath $nodeCmd.Source -ArgumentList @("`"$syncScript`"", '--if-stale', '--quiet') -WindowStyle Hidden | Out-Null
+          } catch {}
+        }
+      }
+    }
   }
 
   # 3. Monitor completion, ESC exit (foreground-independent), taskbar hide & live client bounds

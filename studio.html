@@ -68,6 +68,30 @@
     .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 500; }
     .hint { font-size: 11px; color: var(--muted); line-height: 1.5; }
     .status { font-size: 12px; color: var(--ok); min-height: 18px; }
+    .model-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+    .model-pill {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid rgba(156, 174, 204, 0.24);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text);
+    }
+    .model-pill.is-new {
+      border-color: rgba(155, 114, 203, 0.72);
+      background: rgba(155, 114, 203, 0.16);
+      color: #F4ECFF;
+    }
+    .text-input {
+      width: 100%;
+      border: 1px solid var(--border);
+      background: var(--layer);
+      color: var(--text);
+      border-radius: 7px;
+      padding: 6px 9px;
+      font: inherit;
+      font-size: 12px;
+    }
     .workspace { display: flex; flex-direction: column; gap: 12px; align-items: center; min-width: 0; }
     .toolbar {
       width: 100%;
@@ -135,7 +159,30 @@
         <button class="chip active" data-finish="official">官方原色矢量</button>
         <button class="chip" data-finish="gemini">Gemini 蓝紫暖粉渐变</button>
       </div>
-      <div class="hint">动画本体默认静音，画面除 4 个真实 Gemini 模型标签外不含任何额外文字或界面。</div>
+      <div class="hint">动画本体默认静音，画面除已识别的真实 Gemini 模型标签外不含任何额外文字或界面。</div>
+    </div>
+
+    <div class="group">
+      <div class="g-title">Google 模型识别</div>
+      <div class="chips" id="scope-chips">
+        <button class="chip active" data-scope="all">官方全量</button>
+        <button class="chip" data-scope="account">仅本机账号</button>
+        <button class="chip" data-scope="manual">手动指定</button>
+      </div>
+      <label>
+        <span>新模型轻微视觉标记</span>
+        <input id="chk-highlight-new" type="checkbox" checked />
+      </label>
+      <div id="manual-row" style="display:none; flex-direction:column; gap:6px;">
+        <input id="inp-manual-models" class="text-input" type="text" placeholder="例如：H, He, C, Ne, Ar 或 1,2,6,10,18" />
+        <div class="hint">支持元素符号、英文名或原子序数（1–118），逗号分隔。</div>
+      </div>
+      <div class="model-pills" id="model-pills"></div>
+      <div class="hint" id="model-sync-meta">正在读取缓存…</div>
+      <div class="chips">
+        <button class="btn" id="btn-sync-models">立即检测模型</button>
+        <button class="btn" id="btn-ack-new">清除新模型标记</button>
+      </div>
     </div>
 
     <div class="group">
@@ -185,6 +232,8 @@
   </main>
 
   <script src="./splash-config.js"></script>
+  <script src="./detected-models.js"></script>
+  <script src="./periodic-data.js"></script>
   <script>
     (function () {
       var DEFAULTS = {
@@ -192,12 +241,25 @@
         speed: 1,
         allowSkip: true,
         logoFinish: 'official',
-        holdDuration: 0.15
+        holdDuration: 0.15,
+        autoDetectModels: true,
+        modelScope: 'all',
+        modelSyncIntervalHours: 6,
+        highlightNewModels: true,
+        newModelHighlightDays: 7,
+        customModelZ: []
       };
 
       var state = Object.assign({}, DEFAULTS, window.ANTIGRAVITY_PERIODIC_SPLASH_CONFIG || {});
+      var detectedModels = window.ANTIGRAVITY_PERIODIC_SPLASH_MODELS || null;
+      var Data = window.PeriodicSplashData || null;
       var chkSound = document.getElementById('chk-sound');
       var chkSkip = document.getElementById('chk-skip');
+      var chkHighlightNew = document.getElementById('chk-highlight-new');
+      var manualRow = document.getElementById('manual-row');
+      var inpManual = document.getElementById('inp-manual-models');
+      var modelPills = document.getElementById('model-pills');
+      var modelSyncMeta = document.getElementById('model-sync-meta');
       var rngSpeed = document.getElementById('rng-speed');
       var lblSpeed = document.getElementById('lbl-speed');
       var rngHold = document.getElementById('rng-hold');
@@ -211,9 +273,74 @@
         statusMsg.textContent = msg;
       }
 
+      function parseManualInput(raw) {
+        var tokens = String(raw || '').split(/[,，\s]+/).filter(Boolean);
+        var seen = {}, out = [];
+        tokens.forEach(function (tok) {
+          var z = 0;
+          if (/^\d+$/.test(tok)) {
+            var n = Number(tok);
+            if (n >= 1 && n <= 118) z = n;
+          } else if (Data) {
+            var byName = Data.findElementByName(tok);
+            if (byName) {
+              z = byName.z;
+            } else {
+              var lower = tok.toLowerCase();
+              for (var i = 0; i < Data.ELEMENTS.length; i++) {
+                if (Data.ELEMENTS[i][1].toLowerCase() === lower) { z = Data.ELEMENTS[i][0]; break; }
+              }
+            }
+          }
+          if (z >= 1 && !seen[z]) { seen[z] = true; out.push(z); }
+        });
+        return out;
+      }
+
+      function formatZList(list) {
+        if (!Array.isArray(list) || list.length === 0) return '';
+        return list.map(function (z) {
+          var el = Data ? Data.getElementByZ(z) : null;
+          return el ? el.sym : String(z);
+        }).join(', ');
+      }
+
+      function renderModelPills() {
+        modelPills.innerHTML = '';
+        var list = [];
+        var dm = detectedModels || {};
+        var newSet = {};
+        if (Array.isArray(dm.newZ)) dm.newZ.forEach(function (z) { newSet[z] = true; });
+        if (state.modelScope === 'manual' && Array.isArray(state.customModelZ) && state.customModelZ.length > 0) {
+          list = state.customModelZ.map(function (z) {
+            var el = Data ? Data.getElementByZ(z) : null;
+            return { z: z, sym: el ? el.sym : '?', name: el ? el.name : ('#' + z), isNew: ([1, 2, 6, 10].indexOf(z) < 0) };
+          });
+        } else if (state.modelScope === 'account' && Array.isArray(dm.accountModels)) {
+          list = dm.accountModels;
+        } else if (Array.isArray(dm.allModels)) {
+          list = dm.allModels;
+        } else if (Array.isArray(dm.models)) {
+          list = dm.models;
+        }
+        list.forEach(function (m) {
+          var pill = document.createElement('span');
+          var isNew = state.highlightNewModels && (m.isNew || !!newSet[m.z]);
+          pill.className = 'model-pill' + (isNew ? ' is-new' : '');
+          pill.textContent = m.z + ' ' + m.sym + ' · ' + m.name + (isNew ? ' ✦ 新发现' : '');
+          modelPills.appendChild(pill);
+        });
+        if (dm.updatedAt) {
+          modelSyncMeta.textContent = '上次检测：' + dm.updatedAt.replace('T', ' ').slice(0, 19) + ' UTC';
+        } else {
+          modelSyncMeta.textContent = '当前为内置基线（点击“立即检测模型”联网识别）';
+        }
+      }
+
       function syncControls() {
         chkSound.checked = !!state.sound;
         chkSkip.checked = !!state.allowSkip;
+        chkHighlightNew.checked = !!state.highlightNewModels;
         rngSpeed.value = String(state.speed);
         lblSpeed.textContent = Number(state.speed).toFixed(2) + '×';
         rngHold.value = String(state.holdDuration);
@@ -221,6 +348,14 @@
         document.querySelectorAll('#finish-chips .chip').forEach(function (el) {
           el.classList.toggle('active', el.dataset.finish === state.logoFinish);
         });
+        document.querySelectorAll('#scope-chips .chip').forEach(function (el) {
+          el.classList.toggle('active', el.dataset.scope === state.modelScope);
+        });
+        manualRow.style.display = state.modelScope === 'manual' ? 'flex' : 'none';
+        if (document.activeElement !== inpManual) {
+          inpManual.value = formatZList(state.customModelZ);
+        }
+        renderModelPills();
       }
 
       function postToFrame(msg) {
@@ -243,6 +378,14 @@
         }
       }).catch(function () {});
 
+      fetch('/api/models').then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+        if (d && d.ok && d.models) {
+          detectedModels = d.models;
+          renderModelPills();
+          postToFrame({ type: 'periodic-splash:models', models: detectedModels });
+        }
+      }).catch(function () {});
+
       chkSound.addEventListener('change', function () {
         state.sound = chkSound.checked;
         applyConfigToFrame();
@@ -250,6 +393,57 @@
       chkSkip.addEventListener('change', function () {
         state.allowSkip = chkSkip.checked;
         applyConfigToFrame();
+      });
+      chkHighlightNew.addEventListener('change', function () {
+        state.highlightNewModels = chkHighlightNew.checked;
+        renderModelPills();
+        applyConfigToFrame();
+      });
+      inpManual.addEventListener('input', function () {
+        state.customModelZ = parseManualInput(inpManual.value);
+        renderModelPills();
+        applyConfigToFrame();
+      });
+      document.querySelectorAll('#scope-chips .chip').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.modelScope = btn.dataset.scope;
+          syncControls();
+          applyConfigToFrame();
+          postToFrame({ type: 'periodic-splash:seek', t: 2.70 });
+        });
+      });
+      document.getElementById('btn-sync-models').addEventListener('click', function () {
+        modelSyncMeta.textContent = '正在检测官方文档与 agy models…';
+        fetch('/api/models/sync', { method: 'POST' })
+          .then(function (r) { return r.json(); })
+          .then(function (d) {
+            if (d && d.ok && d.models) {
+              detectedModels = d.models;
+              renderModelPills();
+              postToFrame({ type: 'periodic-splash:models', models: detectedModels });
+              postToFrame({ type: 'periodic-splash:seek', t: 2.70 });
+              setStatus('已完成模型检测');
+            } else {
+              setStatus('检测失败：' + (d && d.error ? d.error : '未知错误'));
+            }
+          }).catch(function () {
+            setStatus('请通过 node studio-server.mjs 打开以联网检测');
+          });
+      });
+      document.getElementById('btn-ack-new').addEventListener('click', function () {
+        fetch('/api/models/ack-new', { method: 'POST' })
+          .then(function (r) { return r.json(); })
+          .then(function (d) {
+            if (d && d.ok && d.models) {
+              detectedModels = d.models;
+              renderModelPills();
+              postToFrame({ type: 'periodic-splash:models', models: detectedModels });
+              postToFrame({ type: 'periodic-splash:seek', t: 2.70 });
+              setStatus('已清除新模型标记');
+            }
+          }).catch(function () {
+            setStatus('请通过 node studio-server.mjs 打开以清除标记');
+          });
       });
       rngSpeed.addEventListener('input', function () {
         state.speed = Number(rngSpeed.value);
