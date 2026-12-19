@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Antigravity Periodic Splash — 调试与设置面板</title>
+  <style>
+    :root {
+      --bg: #080B12;
+      --panel: #0F1420;
+      --layer: #151C2C;
+      --border: rgba(156, 174, 204, 0.16);
+      --text: #E8EFFC;
+      --muted: #8FA0BC;
+      --accent: #4285F4;
+      --ok: #5BD08B;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      display: grid;
+      grid-template-columns: 320px 1fr;
+      gap: 18px;
+      padding: 18px;
+    }
+    @media (max-width: 1020px) { body { grid-template-columns: 1fr; } }
+    .sidebar {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      height: fit-content;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 14px; }
+    .brand img { width: 24px; height: 24px; }
+    .group {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      background: rgba(255, 255, 255, 0.015);
+    }
+    .g-title { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+    label { font-size: 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+    .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+    .chip, .btn {
+      border: 1px solid var(--border);
+      background: var(--layer);
+      color: var(--text);
+      border-radius: 7px;
+      padding: 6px 10px;
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+      transition: border-color 140ms ease, background 140ms ease;
+    }
+    .chip:hover, .btn:hover { border-color: rgba(66, 133, 244, 0.7); }
+    .chip.active { border-color: var(--accent); background: rgba(66, 133, 244, 0.22); }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 500; }
+    .hint { font-size: 11px; color: var(--muted); line-height: 1.5; }
+    .status { font-size: 12px; color: var(--ok); min-height: 18px; }
+    .workspace { display: flex; flex-direction: column; gap: 12px; align-items: center; min-width: 0; }
+    .toolbar {
+      width: 100%;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .tb-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .host-shell {
+      border: 1px solid rgba(156, 174, 204, 0.24);
+      border-radius: 10px;
+      overflow: hidden;
+      background: #080B12;
+      box-shadow: 0 22px 54px rgba(0, 0, 0, 0.52);
+      display: flex;
+      flex-direction: column;
+      max-width: 100%;
+      transition: width 200ms ease, height 200ms ease;
+    }
+    .host-titlebar {
+      height: 28px;
+      background: #0C1018;
+      border-bottom: 1px solid rgba(156, 174, 204, 0.12);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 12px;
+      font-size: 11px;
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+    #preview-frame { width: 100%; flex: 1 1 auto; border: 0; display: block; background: #080B12; }
+  </style>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <img src="./assets/logo.svg" alt="Antigravity" />
+      <span>Antigravity Periodic Splash</span>
+    </div>
+
+    <div class="group">
+      <div class="g-title">播放与音效</div>
+      <label>
+        <span>启动 Antigravity 时自动播放</span>
+        <input id="chk-autoplay" type="checkbox" checked />
+      </label>
+      <label>
+        <span>失重气流声与玻璃落定轻响</span>
+        <input id="chk-sound" type="checkbox" />
+      </label>
+      <label>
+        <span>允许点击 / Esc 跳过</span>
+        <input id="chk-skip" type="checkbox" checked />
+      </label>
+      <label for="rng-speed"><span>播放倍速</span><span id="lbl-speed">1.00×</span></label>
+      <input id="rng-speed" type="range" min="0.5" max="2.0" step="0.05" value="1" />
+      <label for="rng-hold"><span>定格停留时长</span><span id="lbl-hold">0.15 s</span></label>
+      <input id="rng-hold" type="range" min="0" max="2.0" step="0.05" value="0.15" />
+    </div>
+
+    <div class="group">
+      <div class="g-title">终帧标志风格</div>
+      <div class="chips" id="finish-chips">
+        <button class="chip active" data-finish="official">官方原色矢量</button>
+        <button class="chip" data-finish="gemini">Gemini 蓝紫暖粉渐变</button>
+      </div>
+      <div class="hint">动画本体默认静音，画面除 4 个真实 Gemini 模型标签外不含任何额外文字或界面。</div>
+    </div>
+
+    <div class="group">
+      <div class="g-title">保存与回放</div>
+      <div class="chips">
+        <button class="btn primary" id="btn-save">保存配置</button>
+        <button class="btn" id="btn-reset">恢复默认</button>
+        <button class="btn" id="btn-replay">从头播放</button>
+      </div>
+      <div class="status" id="status-msg"></div>
+    </div>
+  </aside>
+
+  <main class="workspace">
+    <div class="toolbar">
+      <div class="tb-row">
+        <div class="chips" id="vp-presets">
+          <button class="chip active" data-w="960" data-h="540">16:9 标准 960×540</button>
+          <button class="chip" data-w="898" data-h="576">Antigravity 比例 1497×960</button>
+          <button class="chip" data-w="640" data-h="400">紧凑窗 640×400</button>
+          <button class="chip" data-w="360" data-h="560">竖屏分栏 360×560</button>
+          <button class="chip" data-w="960" data-h="320">超宽扁窗 960×320</button>
+        </div>
+      </div>
+      <div class="tb-row">
+        <div class="chips" id="phase-chips">
+          <button class="btn" data-t="1.10">1.10s 逐格显现</button>
+          <button class="btn" data-t="2.70">2.70s Gemini点亮</button>
+          <button class="btn" data-t="4.45">4.45s 星形轮廓</button>
+          <button class="btn" data-t="4.88">4.88s 单色星体</button>
+          <button class="btn" data-t="5.38">5.38s Gemini四色星</button>
+          <button class="btn" data-t="5.88">5.88s 3D星面倾转</button>
+          <button class="btn" data-t="6.68">6.68s 反重力立体峰</button>
+          <button class="btn" data-t="8.00">8.00s Antigravity标</button>
+          <button class="btn" data-t="8.85">8.85s 7层同心涟漪</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="host-shell" id="host-shell" style="width:960px;height:568px;">
+      <div class="host-titlebar">
+        <span id="host-label">Antigravity — 960 × 540</span>
+        <span>60fps · Isotropic Fit</span>
+      </div>
+      <iframe id="preview-frame" title="Antigravity Periodic Splash Preview"></iframe>
+    </div>
+  </main>
+
+  <script src="./splash-config.js"></script>
+  <script>
+    (function () {
+      var DEFAULTS = {
+        autoPlayOnStart: true,
+        sound: false,
+        speed: 1,
+        allowSkip: true,
+        logoFinish: 'official',
+        holdDuration: 0.15
+      };
+
+      var state = Object.assign({}, DEFAULTS, window.ANTIGRAVITY_PERIODIC_SPLASH_CONFIG || {});
+      var chkAutoPlay = document.getElementById('chk-autoplay');
+      var chkSound = document.getElementById('chk-sound');
+      var chkSkip = document.getElementById('chk-skip');
+      var rngSpeed = document.getElementById('rng-speed');
+      var lblSpeed = document.getElementById('lbl-speed');
+      var rngHold = document.getElementById('rng-hold');
+      var lblHold = document.getElementById('lbl-hold');
+      var statusMsg = document.getElementById('status-msg');
+      var frame = document.getElementById('preview-frame');
+      var shell = document.getElementById('host-shell');
+      var hostLabel = document.getElementById('host-label');
+
+      function setStatus(msg) {
+        statusMsg.textContent = msg;
+      }
+
+      function syncControls() {
+        chkAutoPlay.checked = state.autoPlayOnStart !== false;
+        chkSound.checked = !!state.sound;
+        chkSkip.checked = !!state.allowSkip;
+        rngSpeed.value = String(state.speed);
+        lblSpeed.textContent = Number(state.speed).toFixed(2) + '×';
+        rngHold.value = String(state.holdDuration);
+        lblHold.textContent = Number(state.holdDuration).toFixed(2) + ' s';
+        document.querySelectorAll('#finish-chips .chip').forEach(function (el) {
+          el.classList.toggle('active', el.dataset.finish === state.logoFinish);
+        });
+      }
+
+      function postToFrame(msg) {
+        if (frame.contentWindow) {
+          frame.contentWindow.postMessage(msg, '*');
+        }
+      }
+
+      function applyConfigToFrame() {
+        postToFrame({ type: 'periodic-splash:config', config: state });
+      }
+
+      frame.src = './index.html?mode=preview';
+
+      fetch('/api/config').then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+        if (d && d.ok && d.config) {
+          state = Object.assign({}, DEFAULTS, d.config);
+          syncControls();
+          applyConfigToFrame();
+        }
+      }).catch(function () {});
+
+      chkAutoPlay.addEventListener('change', function () {
+        state.autoPlayOnStart = chkAutoPlay.checked;
+        applyConfigToFrame();
+      });
+      chkSound.addEventListener('change', function () {
+        state.sound = chkSound.checked;
+        applyConfigToFrame();
+      });
+      chkSkip.addEventListener('change', function () {
+        state.allowSkip = chkSkip.checked;
+        applyConfigToFrame();
+      });
+      rngSpeed.addEventListener('input', function () {
+        state.speed = Number(rngSpeed.value);
+        lblSpeed.textContent = state.speed.toFixed(2) + '×';
+        applyConfigToFrame();
+      });
+      rngHold.addEventListener('input', function () {
+        state.holdDuration = Number(rngHold.value);
+        lblHold.textContent = state.holdDuration.toFixed(2) + ' s';
+        applyConfigToFrame();
+      });
+
+      document.querySelectorAll('#finish-chips .chip').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.logoFinish = btn.dataset.finish;
+          syncControls();
+          applyConfigToFrame();
+        });
+      });
+
+      document.querySelectorAll('#vp-presets .chip').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          document.querySelectorAll('#vp-presets .chip').forEach(function (c) { c.classList.remove('active'); });
+          btn.classList.add('active');
+          var w = Number(btn.dataset.w);
+          var h = Number(btn.dataset.h);
+          shell.style.width = w + 'px';
+          shell.style.height = (h + 28) + 'px';
+          hostLabel.textContent = 'Antigravity — ' + w + ' × ' + h;
+        });
+      });
+
+      document.querySelectorAll('#phase-chips .btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          postToFrame({ type: 'periodic-splash:seek', t: Number(btn.dataset.t) });
+        });
+      });
+
+      document.getElementById('btn-replay').addEventListener('click', function () {
+        applyConfigToFrame();
+        postToFrame({ type: 'periodic-splash:replay' });
+      });
+
+      document.getElementById('btn-save').addEventListener('click', function () {
+        fetch('/api/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(state)
+        }).then(function (r) { return r.json(); }).then(function (d) {
+          if (d && d.ok) {
+            state = Object.assign({}, DEFAULTS, d.config);
+            syncControls();
+            setStatus('已写入 splash-config.js');
+          } else {
+            setStatus('保存失败：' + (d && d.error ? d.error : '未知错误'));
+          }
+        }).catch(function () {
+          setStatus('请通过 node studio-server.mjs 打开以保存配置');
+        });
+      });
+
+      document.getElementById('btn-reset').addEventListener('click', function () {
+        fetch('/api/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'reset' })
+        }).then(function (r) { return r.json(); }).then(function (d) {
+          if (d && d.ok) {
+            state = Object.assign({}, DEFAULTS, d.config);
+            syncControls();
+            applyConfigToFrame();
+            setStatus('已恢复默认配置');
+          }
+        }).catch(function () {
+          state = Object.assign({}, DEFAULTS);
+          syncControls();
+          applyConfigToFrame();
+          setStatus('已重置预览配置');
+        });
+      });
+
+      syncControls();
+    }());
+  </script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+{
+  "name": "antigravity-periodic-splash",
+  "displayName": "Antigravity Periodic Splash",
+  "description": "Precision 60fps 16:9 Google Antigravity startup animation plugin with automatic launch playback: slow 118-element periodic table reveal, 4 authentic Gemini models, Gemini 4-pointed star convergence, 3D Antigravity morph, and 7-ring concentric arch portal exit.",
+  "version": "1.1.0",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Shimoxi2008",
+    "url": "https://github.com/Shimoxi2008"
+  },
+  "homepage": "https://github.com/Shimoxi2008/antigravity-periodic-splash",
+  "repository": "https://github.com/Shimoxi2008/antigravity-periodic-splash",
+  "suggestedPrompts": [
+    "立即预览 Antigravity 元素周期表启动动画",
+    "打开周期表启动动画的可视化调试与设置面板",
+    "检查启动动画自动播放 Sidecar 状态或配置桌面快捷方式"
+  ]
+}

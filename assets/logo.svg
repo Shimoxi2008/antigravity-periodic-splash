@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <clipPath id="ag-arch">
+      <path d="M127.6 35.6 C114.7 37.9 101.8 47.8 92.6 60.7 C86.6 74.4 82.8 87.3 78.2 101.0 C74.4 113.9 70.6 127.6 66.8 140.5 C62.2 154.2 56.9 167.2 50.8 180.9 C44.0 193.0 34.1 204.4 28.8 217.4 C40.9 219.6 54.6 211.3 66.0 199.9 C75.9 186.2 84.3 173.2 92.6 159.6 C100.2 148.2 113.2 138.3 126.1 135.2 C139.0 136.0 152.7 144.3 163.4 156.5 C171.0 170.2 178.6 183.1 188.5 196.8 C200.6 209.0 214.3 218.9 227.2 217.4 C222.7 203.7 212.0 190.7 204.4 177.8 C198.3 164.1 193.8 151.2 189.2 137.5 C185.4 124.6 181.6 110.9 177.8 98.0 C174.0 84.3 168.7 71.3 161.8 57.7 C152.7 44.7 140.5 37.1 127.6 35.6 Z"/>
+    </clipPath>
+    <linearGradient id="ag-base" x1="28" y1="36" x2="228" y2="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3D96F2"/>
+      <stop offset="55%" stop-color="#2E86FA"/>
+      <stop offset="100%" stop-color="#3885F8"/>
+    </linearGradient>
+    <radialGradient id="ag-red" cx="156" cy="72" r="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F04E42" stop-opacity="1"/>
+      <stop offset="48%" stop-color="#F04E42" stop-opacity="0.78"/>
+      <stop offset="100%" stop-color="#F04E42" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="ag-yellow" cx="114" cy="50" r="78" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F6B62A" stop-opacity="1"/>
+      <stop offset="48%" stop-color="#F6B62A" stop-opacity="0.76"/>
+      <stop offset="100%" stop-color="#F6B62A" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="ag-green" cx="86" cy="102" r="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#48C270" stop-opacity="1"/>
+      <stop offset="48%" stop-color="#48C270" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#48C270" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="ag-blue" cx="128" cy="142" r="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2C86F8" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#2C86F8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <g clip-path="url(#ag-arch)">
+    <rect x="20" y="28" width="216" height="198" fill="url(#ag-base)"/>
+    <rect x="20" y="28" width="216" height="198" fill="url(#ag-red)"/>
+    <rect x="20" y="28" width="216" height="198" fill="url(#ag-yellow)"/>
+    <rect x="20" y="28" width="216" height="198" fill="url(#ag-green)"/>
+    <rect x="20" y="28" width="216" height="198" fill="url(#ag-blue)"/>
+  </g>
+</svg>
