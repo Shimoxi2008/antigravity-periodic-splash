@@ -39,7 +39,7 @@ for (const key of Object.keys(manifest)) {
   assert.ok(ALLOWED_PLUGIN_FIELDS.has(key), `Unexpected plugin.json field: ${key}`);
 }
 assert.equal(manifest.name, 'antigravity-periodic-splash');
-assert.equal(manifest.version, '1.2.1');
+assert.equal(manifest.version, '1.2.2');
 assert.equal(manifest.homepage, 'https://github.com/Shimoxi2008/antigravity-periodic-splash');
 assert.equal(manifest.repository, 'https://github.com/Shimoxi2008/antigravity-periodic-splash');
 assert.ok(fs.existsSync(path.join(ROOT, manifest.logo)));
@@ -61,6 +61,9 @@ assert.ok(indexHtmlSrc.includes('ESC 退出'), 'index.html skip button must labe
 assert.ok(indexHtmlSrc.includes('ResizeObserver'), 'index.html must observe viewport size dynamically');
 assert.ok(indexHtmlSrc.includes('window.close()'), 'index.html must call window.close() on finish');
 assert.ok(indexHtmlSrc.includes('assets/logo.svg'), 'index.html must declare official logo favicon');
+assert.ok(indexHtmlSrc.includes('translate="no"'), 'index.html must declare translate="no"');
+assert.ok(indexHtmlSrc.includes('class="notranslate"'), 'index.html must declare class="notranslate"');
+assert.ok(indexHtmlSrc.includes('<meta name="google" content="notranslate" />'), 'index.html must include google notranslate meta tag');
 
 const launcherPs1Src = fs.readFileSync(path.join(ROOT, 'launch-antigravity.ps1'), 'utf8');
 for (const token of [
@@ -69,6 +72,10 @@ for (const token of [
   '--remote-debugging-port=0',
   'GetAsyncKeyState',
   'AttachThreadInput',
+  '--disable-translate',
+  'Translate,',
+  'translate_allowlists',
+  'UTF8Encoding($false)',
 ]) {
   assert.ok(launcherPs1Src.includes(token), `launch-antigravity.ps1 must include ${token}`);
 }
@@ -80,6 +87,7 @@ if (process.platform === 'win32') {
   ));
   assert.equal(dryPs.splashFramelessFullscreen, true, 'launcher DryRun must report splashFramelessFullscreen=true');
   assert.equal(dryPs.allowSkip, true, 'launcher DryRun must report allowSkip=true');
+  assert.equal(dryPs.disableTranslate, true, 'launcher DryRun must report disableTranslate=true');
 }
 
 // 2. Validate 118 IUPAC elements, Gemini Star geometry, 40 interior slots, and 7 ripple colors

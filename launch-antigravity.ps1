@@ -374,6 +374,7 @@ if ($DryRun) {
     hardTimeoutSec            = $hardTimeoutSec
     sound                     = [bool]$useSound
     allowSkip                 = [bool]$cfgAllowSkip
+    disableTranslate          = $true
     hideFromTaskbar           = (-not $splashFullscreen)
   }
   Write-Output ($dryObj | ConvertTo-Json -Compress)
@@ -400,6 +401,27 @@ if (Test-Path -LiteralPath $PidFile) {
   Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
 }
 
+# Disable Chromium/Edge built-in page translation inside the isolated splash profile
+try {
+  $defaultProfileDir = Join-Path $ProfileDir 'Default'
+  if (-not (Test-Path -LiteralPath $defaultProfileDir)) {
+    New-Item -ItemType Directory -Path $defaultProfileDir -Force | Out-Null
+  }
+  $prefsPath = Join-Path $defaultProfileDir 'Preferences'
+  $prefsObj = $null
+  if (Test-Path -LiteralPath $prefsPath) {
+    $prefsObj = Get-Content -LiteralPath $prefsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+  }
+  if ($null -eq $prefsObj) {
+    $prefsObj = New-Object PSObject
+  }
+  $prefsObj | Add-Member -NotePropertyName 'translate' -NotePropertyValue ([pscustomobject]@{ enabled = $false }) -Force
+  $prefsObj | Add-Member -NotePropertyName 'translate_allowlists' -NotePropertyValue (New-Object PSObject) -Force
+  $prefsObj | Add-Member -NotePropertyName 'translate_whitelists' -NotePropertyValue (New-Object PSObject) -Force
+  $jsonOut = $prefsObj | ConvertTo-Json -Depth 32 -Compress
+  [System.IO.File]::WriteAllText($prefsPath, $jsonOut, (New-Object System.Text.UTF8Encoding($false)))
+} catch {}
+
 $splashProc = $null
 $splashHwnd = [IntPtr]::Zero
 $liveAgyHwnd = [IntPtr]::Zero
@@ -422,7 +444,8 @@ try {
       "--disable-background-timer-throttling",
       "--disable-renderer-backgrounding",
       "--autoplay-policy=no-user-gesture-required",
-      "--disable-features=msEdgeFRE,msEdgeSidebarV2",
+      "--disable-translate",
+      "--disable-features=Translate,msEdgeFRE,msEdgeSidebarV2,msEdgeTranslate",
       "--force-dark-mode",
       "--user-data-dir=`"$ProfileDir`""
     )
