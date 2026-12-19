@@ -1,7 +1,7 @@
 param(
   [switch]$SplashOnly,
-  [switch]$OverlayOnly,
   [switch]$Sound,
+  [switch]$TrueFullscreen,
   [switch]$DryRun,
   [string]$ConfigPath = '',
   [int]$Width = 0,
@@ -14,7 +14,6 @@ $SplashDir       = Split-Path -Parent $MyInvocation.MyCommand.Path
 $HtmlPath        = Join-Path $SplashDir 'index.html'
 $ResolvedCfgPath = if ($ConfigPath) { $ConfigPath } else { Join-Path $SplashDir 'splash-config.js' }
 $ProfileDir      = Join-Path $env:LOCALAPPDATA 'AntigravityPeriodicSplashProfile'
-$StateFile       = Join-Path $ProfileDir 'splash-state.json'
 $PidFile         = Join-Path $ProfileDir 'splash-proc.pid'
 $AntigravityExe  = "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe"
 $WinStatePath    = "$env:APPDATA\Antigravity\window_state.json"
@@ -304,7 +303,7 @@ if (Test-Path -LiteralPath $ResolvedCfgPath) {
 $useSound = if ($PSBoundParameters.ContainsKey('Sound')) { [bool]$Sound } else { $cfgSound }
 $hardTimeoutSec = [Math]::Max(16.0, [Math]::Ceiling((9.60 + $cfgHold) / $cfgSpeed) + 8.0)
 
-# Resolve target window bounds strictly matching Antigravity's actual window state
+# Resolve initial target window bounds matching Antigravity's saved window state (no forced fullscreen)
 $workArea = New-Object PeriodicSplashRect
 [PeriodicSplashWin32]::SystemParametersInfo([PeriodicSplashWin32]::SPI_GETWORKAREA, 0, [ref]$workArea, 0) | Out-Null
 $waW = [Math]::Max(640, $workArea.Right - $workArea.Left)
@@ -315,10 +314,8 @@ $targetY = $workArea.Top
 $targetW = $waW
 $targetH = $waH
 $isMaximized = $true
-$isFullScreen = $false
+$isFullScreen = [bool]$TrueFullscreen
 $hasCustomSize = ($Width -ge 320 -and $Height -ge 240)
-$liveAgyHwnd = Get-AntigravityMainHandle
-$hasLiveAgyHwnd = $false
 
 if ($hasCustomSize) {
   $isFullScreen = $false
@@ -327,29 +324,10 @@ if ($hasCustomSize) {
   $targetH = $Height
   $targetX = $workArea.Left + [int](($waW - $targetW) / 2)
   $targetY = $workArea.Top + [int](($waH - $targetH) / 2)
-} elseif (
-  $liveAgyHwnd -ne [IntPtr]::Zero -and
-  [PeriodicSplashWin32]::IsWindowVisible($liveAgyHwnd) -and
-  (-not [PeriodicSplashWin32]::IsIconic($liveAgyHwnd))
-) {
-  $liveRect = New-Object PeriodicSplashRect
-  if ([PeriodicSplashWin32]::GetWindowBounds($liveAgyHwnd, [ref]$liveRect)) {
-    $lw = $liveRect.Right - $liveRect.Left
-    $lh = $liveRect.Bottom - $liveRect.Top
-    if ($lw -ge 320 -and $lh -ge 240) {
-      $hasLiveAgyHwnd = $true
-      $targetX = $liveRect.Left
-      $targetY = $liveRect.Top
-      $targetW = $lw
-      $targetH = $lh
-      $isMaximized = [PeriodicSplashWin32]::IsZoomed($liveAgyHwnd)
-      $isFullScreen = $false
-    }
-  }
 } elseif (Test-Path -LiteralPath $WinStatePath) {
   try {
     $ws = Get-Content -LiteralPath $WinStatePath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($null -ne $ws.isFullScreen) { $isFullScreen = [bool]$ws.isFullScreen }
+    if ($null -ne $ws.isFullScreen -and [bool]$ws.isFullScreen) { $isFullScreen = $true }
     if ($null -ne $ws.isMaximized)  { $isMaximized = [bool]$ws.isMaximized }
     if (-not $isFullScreen -and -not $isMaximized) {
       if ([int]$ws.width -ge 320 -and [int]$ws.height -ge 240) {
@@ -377,25 +355,24 @@ if ($useSound) {
   $uri += '&sound=1'
 }
 
-$modeName = if ($OverlayOnly) { 'overlay' } elseif ($SplashOnly) { 'splash-only' } else { 'shortcut' }
+$modeName = if ($SplashOnly) { 'splash-only' } else { 'shortcut' }
 
 if ($DryRun) {
   $dryObj = [ordered]@{
-    mode                   = $modeName
-    targetX                = $targetX
-    targetY                = $targetY
-    targetW                = $targetW
-    targetH                = $targetH
-    isMaximized            = [bool]$isMaximized
-    isFullScreen           = [bool]$isFullScreen
-    browserExe             = if ($browserExe) { $browserExe } else { '' }
-    htmlPath               = $HtmlPath
-    uri                    = $uri
-    hardTimeoutSec         = $hardTimeoutSec
-    hasLiveAntigravityHwnd = [bool]$hasLiveAgyHwnd
-    sound                  = [bool]$useSound
-    allowSkip              = [bool]$cfgAllowSkip
-    hideFromTaskbar        = $true
+    mode            = $modeName
+    targetX         = $targetX
+    targetY         = $targetY
+    targetW         = $targetW
+    targetH         = $targetH
+    isMaximized     = [bool]$isMaximized
+    isFullScreen    = [bool]$isFullScreen
+    browserExe      = if ($browserExe) { $browserExe } else { '' }
+    htmlPath        = $HtmlPath
+    uri             = $uri
+    hardTimeoutSec  = $hardTimeoutSec
+    sound           = [bool]$useSound
+    allowSkip       = [bool]$cfgAllowSkip
+    hideFromTaskbar = $true
   }
   Write-Output ($dryObj | ConvertTo-Json -Compress)
   exit 0
@@ -421,24 +398,9 @@ if (Test-Path -LiteralPath $PidFile) {
   Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
 }
 
-# Record shortcut launch timestamp so the native sidecar never double-plays
-if (-not $SplashOnly -and -not $OverlayOnly) {
-  try {
-    $epoch = New-Object DateTime(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
-    $nowMs = [int64][Math]::Floor(([DateTime]::UtcNow - $epoch).TotalMilliseconds)
-    $statePayload = [ordered]@{
-      lastHostKey    = ''
-      lastPlayedAtMs = $nowMs
-      lastSource     = 'shortcut'
-    } | ConvertTo-Json -Depth 2
-    $tmpState = "$StateFile.$PID.tmp"
-    Set-Content -LiteralPath $tmpState -Value $statePayload -Encoding UTF8
-    Move-Item -LiteralPath $tmpState -Destination $StateFile -Force
-  } catch {}
-}
-
 $splashProc = $null
 $splashHwnd = [IntPtr]::Zero
+$liveAgyHwnd = [IntPtr]::Zero
 $titleToken = "[$sid]"
 $lastX = $targetX
 $lastY = $targetY
@@ -446,6 +408,7 @@ $lastW = $targetW
 $lastH = $targetH
 
 try {
+  # 1. Start the splash animation FIRST at t = 0.0s (matching Antigravity Welcome Splash)
   if ($browserExe -and (Test-Path -LiteralPath $HtmlPath)) {
     $browserArgs = @(
       "--app=$uri",
@@ -497,15 +460,15 @@ try {
     }
   }
 
-  # Launch real Antigravity behind the topmost splash window (shortcut mode only)
-  if (-not $SplashOnly -and -not $OverlayOnly -and (Test-Path -LiteralPath $AntigravityExe)) {
-    Start-Sleep -Milliseconds 450
+  # 2. Launch real Antigravity silently behind the topmost splash (exact 900ms pre-warm)
+  if (-not $SplashOnly -and (Test-Path -LiteralPath $AntigravityExe)) {
+    Start-Sleep -Milliseconds 900
     $agyArgs = @('--remote-debugging-port=0')
     if ($isMaximized) { $agyArgs += '--start-maximized' }
     Start-Process -FilePath $AntigravityExe -ArgumentList $agyArgs
   }
 
-  # Monitor completion, ESC exit (foreground-independent), taskbar hide & live client bounds
+  # 3. Monitor completion, ESC exit (foreground-independent), taskbar hide & live client bounds
   $prePositioned = $false
   $resyncDone    = $false
   $hideRetries   = 0
@@ -517,7 +480,7 @@ try {
     $hardDeadline = [DateTime]::UtcNow.AddSeconds($hardTimeoutSec)
     $nextCheck = [DateTime]::UtcNow.AddMilliseconds(350)
     while ([DateTime]::UtcNow -lt $hardDeadline) {
-      # 1. Instant ESC exit (works even if background-spawned Chrome lost focus)
+      # Instant ESC exit (works even if focus temporarily stayed on host)
       if ($cfgAllowSkip) {
         $escNow = [PeriodicSplashWin32]::IsEscapePressed()
         if ($escNow -and (-not $escWasDown)) {
@@ -546,38 +509,56 @@ try {
         }
       }
 
-      # 2. Live Antigravity client-window bounds tracking (zero forced fullscreen)
-      if (-not $hasCustomSize -and -not $SplashOnly) {
-        $liveAgyHwnd = Get-AntigravityMainHandle
-        if ($OverlayOnly -and ($liveAgyHwnd -eq [IntPtr]::Zero -or (-not [PeriodicSplashWin32]::IsWindow($liveAgyHwnd)) -or [PeriodicSplashWin32]::IsIconic($liveAgyHwnd))) {
-          break
-        }
-        if ($splashHwnd -ne [IntPtr]::Zero -and $liveAgyHwnd -ne [IntPtr]::Zero -and [PeriodicSplashWin32]::IsWindowVisible($liveAgyHwnd) -and (-not [PeriodicSplashWin32]::IsIconic($liveAgyHwnd))) {
-          $curRect = New-Object PeriodicSplashRect
-          if ([PeriodicSplashWin32]::GetWindowBounds($liveAgyHwnd, [ref]$curRect)) {
-            $nx = $curRect.Left
-            $ny = $curRect.Top
-            $nw = $curRect.Right - $curRect.Left
-            $nh = $curRect.Bottom - $curRect.Top
-            if ($nw -ge 320 -and $nh -ge 240 -and ($nx -ne $lastX -or $ny -ne $lastY -or $nw -ne $lastW -or $nh -ne $lastH)) {
-              $isFullScreen = $false
-              $isMaximized = [PeriodicSplashWin32]::IsZoomed($liveAgyHwnd)
+      # Pre-position Antigravity behind splash once ready, and keep splash matched to real client bounds
+      if (-not $SplashOnly) {
+        if (-not $prePositioned -and [DateTime]::UtcNow -ge $nextCheck) {
+          $agyPre = Get-AntigravityMainHandle
+          if ($agyPre -ne [IntPtr]::Zero) {
+            $liveAgyHwnd = $agyPre
+            if ($isMaximized) {
+              [PeriodicSplashWin32]::ShowWindow($agyPre, [PeriodicSplashWin32]::SW_SHOWMAXIMIZED) | Out-Null
+            }
+            if ($splashHwnd -ne [IntPtr]::Zero) {
               [PeriodicSplashWin32]::SetWindowPos(
                 $splashHwnd,
                 [PeriodicSplashWin32]::HWND_TOPMOST,
-                $nx, $ny, $nw, $nh,
-                [PeriodicSplashWin32]::SWP_NOACTIVATE -bor [PeriodicSplashWin32]::SWP_SHOWWINDOW
+                0, 0, 0, 0,
+                [PeriodicSplashWin32]::SWP_NOMOVE -bor [PeriodicSplashWin32]::SWP_NOSIZE -bor [PeriodicSplashWin32]::SWP_SHOWWINDOW
               ) | Out-Null
-              $lastX = $nx
-              $lastY = $ny
-              $lastW = $nw
-              $lastH = $nh
+              [PeriodicSplashWin32]::ForceForeground($splashHwnd)
+            }
+            $prePositioned = $true
+          }
+          $nextCheck = [DateTime]::UtcNow.AddMilliseconds(350)
+        }
+
+        if ($prePositioned -and -not $hasCustomSize -and -not $isFullScreen) {
+          $liveAgyHwnd = Get-AntigravityMainHandle
+          if ($splashHwnd -ne [IntPtr]::Zero -and $liveAgyHwnd -ne [IntPtr]::Zero -and [PeriodicSplashWin32]::IsWindowVisible($liveAgyHwnd) -and (-not [PeriodicSplashWin32]::IsIconic($liveAgyHwnd))) {
+            $curRect = New-Object PeriodicSplashRect
+            if ([PeriodicSplashWin32]::GetWindowBounds($liveAgyHwnd, [ref]$curRect)) {
+              $nx = $curRect.Left
+              $ny = $curRect.Top
+              $nw = $curRect.Right - $curRect.Left
+              $nh = $curRect.Bottom - $curRect.Top
+              if ($nw -ge 320 -and $nh -ge 240 -and ($nx -ne $lastX -or $ny -ne $lastY -or $nw -ne $lastW -or $nh -ne $lastH)) {
+                [PeriodicSplashWin32]::SetWindowPos(
+                  $splashHwnd,
+                  [PeriodicSplashWin32]::HWND_TOPMOST,
+                  $nx, $ny, $nw, $nh,
+                  [PeriodicSplashWin32]::SWP_NOACTIVATE -bor [PeriodicSplashWin32]::SWP_SHOWWINDOW
+                ) | Out-Null
+                $lastX = $nx
+                $lastY = $ny
+                $lastW = $nw
+                $lastH = $nh
+              }
             }
           }
         }
       }
 
-      # 3. Post-paint re-sync & taskbar hide self-heal
+      # Post-paint re-sync & taskbar hide self-heal
       if ($splashHwnd -ne [IntPtr]::Zero) {
         $needsResync = ((-not $resyncDone) -and [DateTime]::UtcNow -ge $resyncAt)
         $needsHide = ($hideRetries -lt $maxHideRetry -and (-not [PeriodicSplashWin32]::IsHiddenFromTaskbar($splashHwnd)))
@@ -600,26 +581,6 @@ try {
       $hwndAlive = ($splashHwnd -ne [IntPtr]::Zero -and [PeriodicSplashWin32]::IsWindow($splashHwnd) -and [PeriodicSplashWin32]::IsWindowVisible($splashHwnd))
       if ($splashProc -and $splashProc.HasExited -and -not $hwndAlive) {
         break
-      }
-
-      if (-not $SplashOnly -and -not $OverlayOnly -and -not $prePositioned -and [DateTime]::UtcNow -ge $nextCheck) {
-        $agyPre = Get-AntigravityMainHandle
-        if ($agyPre -ne [IntPtr]::Zero) {
-          if ($isMaximized) {
-            [PeriodicSplashWin32]::ShowWindow($agyPre, [PeriodicSplashWin32]::SW_SHOWMAXIMIZED) | Out-Null
-          }
-          if ($splashHwnd -ne [IntPtr]::Zero) {
-            [PeriodicSplashWin32]::SetWindowPos(
-              $splashHwnd,
-              [PeriodicSplashWin32]::HWND_TOPMOST,
-              0, 0, 0, 0,
-              [PeriodicSplashWin32]::SWP_NOMOVE -bor [PeriodicSplashWin32]::SWP_NOSIZE -bor [PeriodicSplashWin32]::SWP_SHOWWINDOW
-            ) | Out-Null
-            [PeriodicSplashWin32]::ForceForeground($splashHwnd)
-          }
-          $prePositioned = $true
-        }
-        $nextCheck = [DateTime]::UtcNow.AddMilliseconds(280)
       }
 
       Start-Sleep -Milliseconds 30
@@ -649,25 +610,34 @@ try {
   Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
 }
 
-# Reveal and focus the real Antigravity window cleanly
+# 4. Reveal and focus the already-loaded Antigravity window cleanly
 if (-not $SplashOnly) {
-  $waitDeadline = [DateTime]::UtcNow.AddSeconds(4.0)
+  $waitDeadline = [DateTime]::UtcNow.AddSeconds(4.5)
   $agyHwnd = [IntPtr]::Zero
   while ([DateTime]::UtcNow -lt $waitDeadline) {
     $agyHwnd = Get-AntigravityMainHandle
     if ($agyHwnd -ne [IntPtr]::Zero) { break }
-    Start-Sleep -Milliseconds 100
+    Start-Sleep -Milliseconds 120
   }
   if ($agyHwnd -ne [IntPtr]::Zero) {
-    if ([PeriodicSplashWin32]::IsIconic($agyHwnd)) {
-      if ($isMaximized) {
-        [PeriodicSplashWin32]::ShowWindow($agyHwnd, [PeriodicSplashWin32]::SW_SHOWMAXIMIZED) | Out-Null
-      } else {
-        [PeriodicSplashWin32]::ShowWindow($agyHwnd, [PeriodicSplashWin32]::SW_RESTORE) | Out-Null
-      }
-    } elseif (-not $OverlayOnly -and $isMaximized -and (-not [PeriodicSplashWin32]::IsZoomed($agyHwnd))) {
+    if ($isMaximized) {
       [PeriodicSplashWin32]::ShowWindow($agyHwnd, [PeriodicSplashWin32]::SW_SHOWMAXIMIZED) | Out-Null
+    } elseif ([PeriodicSplashWin32]::IsIconic($agyHwnd)) {
+      [PeriodicSplashWin32]::ShowWindow($agyHwnd, [PeriodicSplashWin32]::SW_RESTORE) | Out-Null
     }
     [PeriodicSplashWin32]::ForceForeground($agyHwnd)
+
+    if ($TrueFullscreen) {
+      Start-Sleep -Milliseconds 220
+      $rect = New-Object PeriodicSplashRect
+      if ([PeriodicSplashWin32]::GetWindowBounds($agyHwnd, [ref]$rect)) {
+        $monW = $workArea.Right - $workArea.Left
+        $monH = $workArea.Bottom - $workArea.Top
+        if (($rect.Right - $rect.Left) -lt $monW -or ($rect.Bottom - $rect.Top) -lt $monH) {
+          $wshell = New-Object -ComObject WScript.Shell
+          $wshell.SendKeys('{F11}')
+        }
+      }
+    }
   }
 }

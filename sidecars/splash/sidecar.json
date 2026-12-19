@@ -1,7 +1,0 @@
-{
-  "command": "node",
-  "args": ["main.mjs"],
-  "restart_policy": "always",
-  "display_name": "Antigravity Periodic Splash",
-  "description": "Automatically plays the 60fps 16:9 periodic table startup splash animation when the Antigravity desktop client launches."
-}

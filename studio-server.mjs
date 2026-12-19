@@ -13,7 +13,6 @@ const CONFIG_PATH = path.join(ROOT, 'splash-config.js');
 const PORT = Number(process.env.PORT) || 4193;
 
 const DEFAULTS = {
-  autoPlayOnStart: true,
   sound: false,
   speed: 1,
   allowSkip: true,
@@ -26,9 +25,6 @@ function normalize(input) {
   const spd = Number(src.speed);
   const hold = Number(src.holdDuration);
   return {
-    autoPlayOnStart: src.autoPlayOnStart === undefined
-      ? DEFAULTS.autoPlayOnStart
-      : (src.autoPlayOnStart === true || src.autoPlayOnStart === 'true' || src.autoPlayOnStart === 1 || src.autoPlayOnStart === '1'),
     sound: src.sound === true || src.sound === 'true' || src.sound === 1 || src.sound === '1',
     speed: Number.isFinite(spd) ? Math.round(Math.min(2.0, Math.max(0.5, spd)) * 20) / 20 : DEFAULTS.speed,
     allowSkip: src.allowSkip === undefined ? DEFAULTS.allowSkip : !!src.allowSkip,

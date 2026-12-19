@@ -5,11 +5,6 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import {
-  DEFAULTS as SIDECAR_DEFAULTS,
-  evaluateLaunchDecision,
-  parseSplashConfig,
-} from '../sidecars/splash/decision.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -44,29 +39,19 @@ for (const key of Object.keys(manifest)) {
   assert.ok(ALLOWED_PLUGIN_FIELDS.has(key), `Unexpected plugin.json field: ${key}`);
 }
 assert.equal(manifest.name, 'antigravity-periodic-splash');
-assert.equal(manifest.version, '1.1.1');
+assert.equal(manifest.version, '1.2.0');
 assert.equal(manifest.homepage, 'https://github.com/Shimoxi2008/antigravity-periodic-splash');
 assert.equal(manifest.repository, 'https://github.com/Shimoxi2008/antigravity-periodic-splash');
 assert.ok(fs.existsSync(path.join(ROOT, manifest.logo)));
 assert.equal(manifest.suggestedPrompts.length, 3);
 
-// 1b. Validate native auto-start sidecar manifest, config parsing & launch decisions
-const sidecarDir = path.join(ROOT, 'sidecars', 'splash');
-const sidecarManifestPath = path.join(sidecarDir, 'sidecar.json');
-const sidecarMainPath = path.join(sidecarDir, 'main.mjs');
-assert.ok(fs.existsSync(sidecarManifestPath), 'Missing sidecars/splash/sidecar.json');
-assert.ok(fs.existsSync(sidecarMainPath), 'Missing sidecars/splash/main.mjs');
-const sidecarManifest = JSON.parse(fs.readFileSync(sidecarManifestPath, 'utf8'));
-assert.equal(sidecarManifest.command, 'node');
-assert.deepEqual(sidecarManifest.args, ['main.mjs']);
-assert.equal(sidecarManifest.restart_policy, 'always');
+// 1b. Confirm zero background sidecar & validate non-invasive pre-launch config/launcher
+assert.ok(!fs.existsSync(path.join(ROOT, 'sidecars')), 'sidecars/ must be removed for non-invasive pre-launch mode');
 
-const parsedCfg = parseSplashConfig(path.join(ROOT, 'splash-config.js'));
-assert.equal(parsedCfg.autoPlayOnStart, true);
-assert.equal(parsedCfg.sound, false);
-assert.equal(parsedCfg.speed, 1);
-assert.equal(parsedCfg.logoFinish, 'official');
-assert.equal(parsedCfg.holdDuration, 0.15);
+const splashCfgSrc = fs.readFileSync(path.join(ROOT, 'splash-config.js'), 'utf8');
+assert.ok(/sound\s*:\s*false/.test(splashCfgSrc), 'splash-config.js must default sound to false');
+assert.ok(/allowSkip\s*:\s*true/.test(splashCfgSrc), 'splash-config.js must default allowSkip to true');
+assert.ok(!splashCfgSrc.includes('autoPlayOnStart'), 'splash-config.js must not contain stale autoPlayOnStart');
 
 const indexHtmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 assert.ok(indexHtmlSrc.includes("params.get('sid')"), 'index.html must read ?sid= token');
@@ -78,66 +63,26 @@ assert.ok(indexHtmlSrc.includes('window.close()'), 'index.html must call window.
 assert.ok(indexHtmlSrc.includes('assets/logo.svg'), 'index.html must declare official logo favicon');
 
 const launcherPs1Src = fs.readFileSync(path.join(ROOT, 'launch-antigravity.ps1'), 'utf8');
-for (const token of ['WS_EX_TOOLWINDOW', 'WS_EX_APPWINDOW', 'ConfigureSeamlessOverlay', 'GetAsyncKeyState', 'AttachThreadInput']) {
+for (const token of [
+  'WS_EX_TOOLWINDOW',
+  'WS_EX_APPWINDOW',
+  'ConfigureSeamlessOverlay',
+  'GetAsyncKeyState',
+  'AttachThreadInput',
+  'Start-Sleep -Milliseconds 900',
+  '--remote-debugging-port=0',
+]) {
   assert.ok(launcherPs1Src.includes(token), `launch-antigravity.ps1 must include ${token}`);
 }
 if (process.platform === 'win32') {
   const dryPs = JSON.parse(execFileSync(
     'powershell.exe',
-    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'launch-antigravity.ps1'), '-OverlayOnly', '-DryRun'],
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'launch-antigravity.ps1'), '-SplashOnly', '-DryRun'],
     { encoding: 'utf8' },
   ));
   assert.equal(dryPs.allowSkip, true, 'launcher DryRun must report allowSkip=true');
   assert.equal(dryPs.hideFromTaskbar, true, 'launcher DryRun must report hideFromTaskbar=true');
 }
-
-const nowMs = 1_800_000_000_000;
-const freshHost = { running: true, pid: 1234, startUtcMs: nowMs - 4000, ageSec: 4 };
-assert.deepEqual(
-  evaluateLaunchDecision({ config: SIDECAR_DEFAULTS, host: freshHost, state: null, nowMs }),
-  { shouldPlay: true, reason: 'fresh-launch', hostKey: `1234:${nowMs - 4000}`, shouldRecordHostKey: true },
-);
-assert.deepEqual(
-  evaluateLaunchDecision({
-    config: SIDECAR_DEFAULTS,
-    host: freshHost,
-    state: { lastHostKey: `1234:${nowMs - 4000}`, lastPlayedAtMs: nowMs - 1000, lastSource: 'sidecar' },
-    nowMs,
-  }),
-  { shouldPlay: false, reason: 'already-played', hostKey: `1234:${nowMs - 4000}`, shouldRecordHostKey: false },
-);
-assert.deepEqual(
-  evaluateLaunchDecision({
-    config: SIDECAR_DEFAULTS,
-    host: freshHost,
-    state: { lastHostKey: '', lastPlayedAtMs: nowMs - 5000, lastSource: 'shortcut' },
-    nowMs,
-  }),
-  { shouldPlay: false, reason: 'shortcut-dedup', hostKey: `1234:${nowMs - 4000}`, shouldRecordHostKey: true },
-);
-assert.deepEqual(
-  evaluateLaunchDecision({
-    config: SIDECAR_DEFAULTS,
-    host: { running: true, pid: 1234, startUtcMs: nowMs - 300_000, ageSec: 300 },
-    state: null,
-    nowMs,
-  }),
-  { shouldPlay: false, reason: 'host-too-old', hostKey: `1234:${nowMs - 300_000}`, shouldRecordHostKey: true },
-);
-assert.deepEqual(
-  evaluateLaunchDecision({ config: SIDECAR_DEFAULTS, host: { running: false }, state: null, nowMs }),
-  { shouldPlay: false, reason: 'no-desktop-host', hostKey: '', shouldRecordHostKey: false },
-);
-assert.deepEqual(
-  evaluateLaunchDecision({ config: { ...SIDECAR_DEFAULTS, autoPlayOnStart: false }, host: freshHost, state: null, nowMs }),
-  { shouldPlay: false, reason: 'autoplay-disabled', hostKey: '', shouldRecordHostKey: false },
-);
-
-const statusOut = JSON.parse(execFileSync(process.execPath, [sidecarMainPath, '--status'], { encoding: 'utf8' }));
-assert.equal(statusOut.config.autoPlayOnStart, true);
-assert.ok(statusOut.decision && typeof statusOut.decision.reason === 'string');
-const dryRunOut = JSON.parse(execFileSync(process.execPath, [sidecarMainPath, '--dry-run'], { encoding: 'utf8' }));
-assert.ok(dryRunOut.decision && typeof dryRunOut.decision.shouldPlay === 'boolean');
 
 // 2. Validate 118 IUPAC elements, Gemini Star geometry, 40 interior slots, and 7 ripple colors
 assert.equal(Data.ELEMENTS.length, 118);

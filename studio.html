@@ -116,10 +116,6 @@
     <div class="group">
       <div class="g-title">播放与音效</div>
       <label>
-        <span>启动 Antigravity 时自动播放</span>
-        <input id="chk-autoplay" type="checkbox" checked />
-      </label>
-      <label>
         <span>失重气流声与玻璃落定轻响</span>
         <input id="chk-sound" type="checkbox" />
       </label>
@@ -192,7 +188,6 @@
   <script>
     (function () {
       var DEFAULTS = {
-        autoPlayOnStart: true,
         sound: false,
         speed: 1,
         allowSkip: true,
@@ -201,7 +196,6 @@
       };
 
       var state = Object.assign({}, DEFAULTS, window.ANTIGRAVITY_PERIODIC_SPLASH_CONFIG || {});
-      var chkAutoPlay = document.getElementById('chk-autoplay');
       var chkSound = document.getElementById('chk-sound');
       var chkSkip = document.getElementById('chk-skip');
       var rngSpeed = document.getElementById('rng-speed');
@@ -218,7 +212,6 @@
       }
 
       function syncControls() {
-        chkAutoPlay.checked = state.autoPlayOnStart !== false;
         chkSound.checked = !!state.sound;
         chkSkip.checked = !!state.allowSkip;
         rngSpeed.value = String(state.speed);
@@ -250,10 +243,6 @@
         }
       }).catch(function () {});
 
-      chkAutoPlay.addEventListener('change', function () {
-        state.autoPlayOnStart = chkAutoPlay.checked;
-        applyConfigToFrame();
-      });
       chkSound.addEventListener('change', function () {
         state.sound = chkSound.checked;
         applyConfigToFrame();

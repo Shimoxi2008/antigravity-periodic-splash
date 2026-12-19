@@ -16,20 +16,30 @@ if (-not (Test-Path -LiteralPath $targetDir)) {
   New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
 }
 
-# Remove legacy nested folders left by earlier recursive Copy-Item calls
+# Clean up legacy nested folders or removed sidecars directory from prior versions
 foreach ($legacy in @('assets\assets', 'skills\skills')) {
   $legacyPath = Join-Path $targetDir $legacy
   if (Test-Path -LiteralPath $legacyPath) {
-    Remove-Item -LiteralPath $legacyPath -Recurse -Force
+    Remove-Item -LiteralPath $legacyPath -Recurse -Force -ErrorAction SilentlyContinue
     Write-Host "[antigravity-periodic-splash] Cleaned legacy folder: $legacy"
   }
+}
+
+$legacySidecars = Join-Path $targetDir 'sidecars'
+if (Test-Path -LiteralPath $legacySidecars) {
+  # Remove files first so any running Language Server unloads old sidecar.json cleanly
+  Get-ChildItem -LiteralPath $legacySidecars -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object {
+    Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+  }
+  Start-Sleep -Milliseconds 200
+  Remove-Item -LiteralPath $legacySidecars -Recurse -Force -ErrorAction SilentlyContinue
+  Write-Host '[antigravity-periodic-splash] Cleaned legacy sidecars directory'
 }
 
 $items = @(
   'plugin.json',
   'assets',
   'skills',
-  'sidecars',
   'periodic-data.js',
   'splash-engine.js',
   'splash-config.js',
@@ -73,7 +83,6 @@ foreach ($item in $items) {
 
   $srcItem = Get-Item -LiteralPath $srcPath
   if ($srcItem.PSIsContainer) {
-    # Sync file-by-file in-place so running sidecar cwd locks never break upgrades
     Sync-DirectoryInPlace -SourceDir $srcPath -TargetDir $dstPath
   } else {
     Copy-Item -LiteralPath $srcPath -Destination $dstPath -Force
@@ -83,15 +92,13 @@ foreach ($item in $items) {
 Write-Host '[antigravity-periodic-splash] Plugin installed cleanly!'
 
 if ($WithShortcut) {
-  Write-Host '[antigravity-periodic-splash] Updating Desktop & Start Menu shortcuts (optional zero-flash pre-launch)...'
+  Write-Host '[antigravity-periodic-splash] Updating Desktop & Start Menu shortcuts (non-invasive pre-launch)...'
   & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $targetDir 'install-shortcut.ps1')
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } else {
   Write-Host 'Next steps:'
-  Write-Host '  1) Enable "Antigravity Periodic Splash" in Antigravity Plugins (or run: agy plugin enable antigravity-periodic-splash).'
-  Write-Host '  2) Restart Antigravity — the native sidecar (sidecars/splash) will auto-play the startup animation on every fresh launch.'
-  Write-Host ('  3) Check sidecar status: node "' + (Join-Path $targetDir 'sidecars\splash\main.mjs') + '" --status')
-  Write-Host ('  4) Preview now: node "' + (Join-Path $targetDir 'sidecars\splash\main.mjs') + '" --play-now')
-  Write-Host ('  5) Open studio: node "' + (Join-Path $targetDir 'studio-server.mjs') + '"')
-  Write-Host ('  6) Optional Windows zero-flash shortcut: powershell -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $targetDir 'install-shortcut.ps1') + '"')
+  Write-Host ('  1) Enable startup shortcut: powershell -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $targetDir 'install-shortcut.ps1') + '"')
+  Write-Host ('  2) Preview only: powershell -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $targetDir 'launch-antigravity.ps1') + '" -SplashOnly')
+  Write-Host ('  3) Open studio: node "' + (Join-Path $targetDir 'studio-server.mjs') + '"')
+  Write-Host ('  4) Restore original shortcut: powershell -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $targetDir 'restore-shortcut.ps1') + '"')
 }
