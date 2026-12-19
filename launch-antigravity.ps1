@@ -316,6 +316,7 @@ $targetH = $waH
 $isMaximized = $true
 $isFullScreen = [bool]$TrueFullscreen
 $hasCustomSize = ($Width -ge 320 -and $Height -ge 240)
+$splashFullscreen = (-not $hasCustomSize)
 
 if ($hasCustomSize) {
   $isFullScreen = $false
@@ -359,20 +360,21 @@ $modeName = if ($SplashOnly) { 'splash-only' } else { 'shortcut' }
 
 if ($DryRun) {
   $dryObj = [ordered]@{
-    mode            = $modeName
-    targetX         = $targetX
-    targetY         = $targetY
-    targetW         = $targetW
-    targetH         = $targetH
-    isMaximized     = [bool]$isMaximized
-    isFullScreen    = [bool]$isFullScreen
-    browserExe      = if ($browserExe) { $browserExe } else { '' }
-    htmlPath        = $HtmlPath
-    uri             = $uri
-    hardTimeoutSec  = $hardTimeoutSec
-    sound           = [bool]$useSound
-    allowSkip       = [bool]$cfgAllowSkip
-    hideFromTaskbar = $true
+    mode                      = $modeName
+    targetX                   = $targetX
+    targetY                   = $targetY
+    targetW                   = $targetW
+    targetH                   = $targetH
+    isMaximized               = [bool]$isMaximized
+    isFullScreen              = [bool]$isFullScreen
+    splashFramelessFullscreen = [bool]$splashFullscreen
+    browserExe                = if ($browserExe) { $browserExe } else { '' }
+    htmlPath                  = $HtmlPath
+    uri                       = $uri
+    hardTimeoutSec            = $hardTimeoutSec
+    sound                     = [bool]$useSound
+    allowSkip                 = [bool]$cfgAllowSkip
+    hideFromTaskbar           = (-not $splashFullscreen)
   }
   Write-Output ($dryObj | ConvertTo-Json -Compress)
   exit 0
@@ -408,12 +410,10 @@ $lastW = $targetW
 $lastH = $targetH
 
 try {
-  # 1. Start the splash animation FIRST at t = 0.0s (matching Antigravity Welcome Splash)
+  # 1. Start the splash animation FIRST at t = 0.0s (exact frameless parity with Antigravity Welcome Splash)
   if ($browserExe -and (Test-Path -LiteralPath $HtmlPath)) {
     $browserArgs = @(
       "--app=$uri",
-      "--window-position=$targetX,$targetY",
-      "--window-size=$targetW,$targetH",
       "--no-first-run",
       "--no-default-browser-check",
       "--disable-extensions",
@@ -426,15 +426,19 @@ try {
       "--force-dark-mode",
       "--user-data-dir=`"$ProfileDir`""
     )
-    if ($isFullScreen) {
+    if ($splashFullscreen) {
+      # Modern Chromium --app draws a Views titlebar unless launched via --start-fullscreen
       $browserArgs += '--start-fullscreen'
+    } else {
+      $browserArgs += "--window-position=$targetX,$targetY"
+      $browserArgs += "--window-size=$targetW,$targetH"
     }
     $splashProc = Start-Process -FilePath $browserExe -ArgumentList $browserArgs -PassThru
     if ($splashProc) {
       Set-Content -LiteralPath $PidFile -Value ([string]$splashProc.Id) -Encoding UTF8
     }
 
-    # Locate splash HWND quickly, hide from taskbar (WS_EX_TOOLWINDOW), strip chrome & pin topmost
+    # Locate splash HWND quickly and pin it topmost (never SW_HIDE/resize frameless fullscreen!)
     $pinDeadline = [DateTime]::UtcNow.AddSeconds(8.0)
     while ([DateTime]::UtcNow -lt $pinDeadline) {
       if ($splashProc -and -not $splashProc.HasExited) {
@@ -447,7 +451,16 @@ try {
         $splashHwnd = [PeriodicSplashWin32]::FindWindowByTitleToken($titleToken)
       }
       if ($splashHwnd -ne [IntPtr]::Zero) {
-        [PeriodicSplashWin32]::ConfigureSeamlessOverlay($splashHwnd, $lastX, $lastY, $lastW, $lastH, $isFullScreen)
+        if ($splashFullscreen) {
+          [PeriodicSplashWin32]::SetWindowPos(
+            $splashHwnd,
+            [PeriodicSplashWin32]::HWND_TOPMOST,
+            0, 0, 0, 0,
+            [PeriodicSplashWin32]::SWP_NOMOVE -bor [PeriodicSplashWin32]::SWP_NOSIZE -bor [PeriodicSplashWin32]::SWP_SHOWWINDOW
+          ) | Out-Null
+        } else {
+          [PeriodicSplashWin32]::ConfigureSeamlessOverlay($splashHwnd, $lastX, $lastY, $lastW, $lastH, $false)
+        }
         [PeriodicSplashWin32]::ForceForeground($splashHwnd)
         break
       }
@@ -498,18 +511,25 @@ try {
       if ($splashHwnd -eq [IntPtr]::Zero) {
         if ($splashProc -and -not $splashProc.HasExited -and $splashProc.MainWindowHandle -ne [IntPtr]::Zero) {
           $splashHwnd = $splashProc.MainWindowHandle
-          [PeriodicSplashWin32]::ConfigureSeamlessOverlay($splashHwnd, $lastX, $lastY, $lastW, $lastH, $isFullScreen)
-          [PeriodicSplashWin32]::ForceForeground($splashHwnd)
         } else {
           $splashHwnd = [PeriodicSplashWin32]::FindWindowByTitleToken($titleToken)
-          if ($splashHwnd -ne [IntPtr]::Zero) {
-            [PeriodicSplashWin32]::ConfigureSeamlessOverlay($splashHwnd, $lastX, $lastY, $lastW, $lastH, $isFullScreen)
-            [PeriodicSplashWin32]::ForceForeground($splashHwnd)
+        }
+        if ($splashHwnd -ne [IntPtr]::Zero) {
+          if ($splashFullscreen) {
+            [PeriodicSplashWin32]::SetWindowPos(
+              $splashHwnd,
+              [PeriodicSplashWin32]::HWND_TOPMOST,
+              0, 0, 0, 0,
+              [PeriodicSplashWin32]::SWP_NOMOVE -bor [PeriodicSplashWin32]::SWP_NOSIZE -bor [PeriodicSplashWin32]::SWP_SHOWWINDOW
+            ) | Out-Null
+          } else {
+            [PeriodicSplashWin32]::ConfigureSeamlessOverlay($splashHwnd, $lastX, $lastY, $lastW, $lastH, $false)
           }
+          [PeriodicSplashWin32]::ForceForeground($splashHwnd)
         }
       }
 
-      # Pre-position Antigravity behind splash once ready, and keep splash matched to real client bounds
+      # Pre-position Antigravity behind splash once ready (keep frameless fullscreen untouched)
       if (-not $SplashOnly) {
         if (-not $prePositioned -and [DateTime]::UtcNow -ge $nextCheck) {
           $agyPre = Get-AntigravityMainHandle
@@ -531,39 +551,14 @@ try {
           }
           $nextCheck = [DateTime]::UtcNow.AddMilliseconds(350)
         }
-
-        if ($prePositioned -and -not $hasCustomSize -and -not $isFullScreen) {
-          $liveAgyHwnd = Get-AntigravityMainHandle
-          if ($splashHwnd -ne [IntPtr]::Zero -and $liveAgyHwnd -ne [IntPtr]::Zero -and [PeriodicSplashWin32]::IsWindowVisible($liveAgyHwnd) -and (-not [PeriodicSplashWin32]::IsIconic($liveAgyHwnd))) {
-            $curRect = New-Object PeriodicSplashRect
-            if ([PeriodicSplashWin32]::GetWindowBounds($liveAgyHwnd, [ref]$curRect)) {
-              $nx = $curRect.Left
-              $ny = $curRect.Top
-              $nw = $curRect.Right - $curRect.Left
-              $nh = $curRect.Bottom - $curRect.Top
-              if ($nw -ge 320 -and $nh -ge 240 -and ($nx -ne $lastX -or $ny -ne $lastY -or $nw -ne $lastW -or $nh -ne $lastH)) {
-                [PeriodicSplashWin32]::SetWindowPos(
-                  $splashHwnd,
-                  [PeriodicSplashWin32]::HWND_TOPMOST,
-                  $nx, $ny, $nw, $nh,
-                  [PeriodicSplashWin32]::SWP_NOACTIVATE -bor [PeriodicSplashWin32]::SWP_SHOWWINDOW
-                ) | Out-Null
-                $lastX = $nx
-                $lastY = $ny
-                $lastW = $nw
-                $lastH = $nh
-              }
-            }
-          }
-        }
       }
 
-      # Post-paint re-sync & taskbar hide self-heal
-      if ($splashHwnd -ne [IntPtr]::Zero) {
+      # Post-paint re-sync & taskbar hide self-heal (windowed custom-size mode only)
+      if (-not $splashFullscreen -and $splashHwnd -ne [IntPtr]::Zero) {
         $needsResync = ((-not $resyncDone) -and [DateTime]::UtcNow -ge $resyncAt)
         $needsHide = ($hideRetries -lt $maxHideRetry -and (-not [PeriodicSplashWin32]::IsHiddenFromTaskbar($splashHwnd)))
         if ($needsResync -or $needsHide) {
-          [PeriodicSplashWin32]::ConfigureSeamlessOverlay($splashHwnd, $lastX, $lastY, $lastW, $lastH, $isFullScreen)
+          [PeriodicSplashWin32]::ConfigureSeamlessOverlay($splashHwnd, $lastX, $lastY, $lastW, $lastH, $false)
           if ($needsResync) {
             [PeriodicSplashWin32]::ForceForeground($splashHwnd)
             $resyncDone = $true

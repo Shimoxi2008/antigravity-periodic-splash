@@ -1,6 +1,6 @@
 # Antigravity Periodic Splash
 
-克制、精密、60fps 横屏 16:9 的 **Google Antigravity** 原生启动动画插件（`v1.2.0`）。采用与 **`Antigravity Welcome Splash`** 完全一致的 **100% 无侵入式预启动包装器** 架构（零修改 `Antigravity.exe`、零 CDP 注入、零常驻后台 Sidecar）：双击桌面图标时**动画先于主窗口瞬间铺开**，后台静默拉起 `Antigravity.exe`，播完（或按 `Esc` 秒退）无缝露出已加载好的主界面。
+克制、精密、60fps 横屏 16:9 的 **Google Antigravity** 原生启动动画插件（`v1.2.1`）。采用与 **`Antigravity Welcome Splash`** 完全一致的 **100% 无侵入式预启动包装器** 架构（零修改 `Antigravity.exe`、零 CDP 注入、零常驻后台 Sidecar）：双击桌面图标时**纯无边框动画先于主窗口瞬间铺开**，后台静默拉起 `Antigravity.exe`，播完（或按 `Esc` 秒退）无缝露出已加载好的主界面。
 
 ## 快速安装与启用
 
@@ -31,8 +31,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-agy-plugin.ps1 -Wi
 
 - **100% 无侵入式预启动（零封号风险、零后台常驻）**：无 Sidecar 守护进程，不改动 `Antigravity.exe` 或安装目录任何文件，仅备份并更新桌面与开始菜单快捷方式指向 `launch-antigravity.vbs`（保留原始 `--remote-debugging-port=0` 参数），随时可用 `restore-shortcut.ps1` 一键还原。
 - **不会“先开主界面再弹第二个窗口”**：`t = 0.0s` 先置顶启动动画，延迟 `900ms` 在动画背后静默拉起 `Antigravity.exe`，播放完毕立即关闭动画并聚焦主窗口。
-- **任务栏零多余图标**：通过 Win32 `SW_HIDE → WS_POPUP + WS_EX_TOOLWINDOW（移除 WS_EX_APPWINDOW） → SW_SHOW` 彻底隐藏额外的任务栏按钮与 Alt-Tab 条目，并带有自愈校验。
-- **自动适配客户端窗口尺寸（禁止强制全屏）**：启动前读取 `%APPDATA%\Antigravity\window_state.json`（Per-Monitor DPI v2），主窗口创建后通过 `DwmGetWindowAttribute` + `ResizeObserver` 实时贴合真实客户端边界（仅在用户自身为全屏或显式传入 `-TrueFullscreen` 时使用全屏）。
+- **100% 纯无边框无标题栏（与 `Antigravity Welcome Splash` 一致）**：启动画布采用 Chromium `--start-fullscreen` 置顶展示，彻底消除新版 Chromium `--app=` 自绘标题栏与窗口边框；同时 `Antigravity.exe` 本体仍保持你原本的窗口状态（仅在显式传入 `-TrueFullscreen` 时才会按 `F11`）。
+- **画面自适应任意屏幕比例**：`index.html` 基于 `ResizeObserver` 按逻辑 `1440×810` 等比缩放，在任意分辨率与显示缩放下元素格保持方正、官方标志不变形不裁切。
 - **按 `Esc` 一键秒退（双保险）**：右上角提供克制的 `ESC 退出` 胶囊按钮，捕获阶段监听 `Esc` / `Space` / `Enter` 与点击并触发 `window.close()`；同时在 Win32 层使用 `AttachThreadInput` + `GetAsyncKeyState(VK_ESCAPE)` 兜底，确保随时秒退。
 
 ## 阶段编排（`0.00–9.60s`）

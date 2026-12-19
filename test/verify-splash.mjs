@@ -39,7 +39,7 @@ for (const key of Object.keys(manifest)) {
   assert.ok(ALLOWED_PLUGIN_FIELDS.has(key), `Unexpected plugin.json field: ${key}`);
 }
 assert.equal(manifest.name, 'antigravity-periodic-splash');
-assert.equal(manifest.version, '1.2.0');
+assert.equal(manifest.version, '1.2.1');
 assert.equal(manifest.homepage, 'https://github.com/Shimoxi2008/antigravity-periodic-splash');
 assert.equal(manifest.repository, 'https://github.com/Shimoxi2008/antigravity-periodic-splash');
 assert.ok(fs.existsSync(path.join(ROOT, manifest.logo)));
@@ -64,13 +64,11 @@ assert.ok(indexHtmlSrc.includes('assets/logo.svg'), 'index.html must declare off
 
 const launcherPs1Src = fs.readFileSync(path.join(ROOT, 'launch-antigravity.ps1'), 'utf8');
 for (const token of [
-  'WS_EX_TOOLWINDOW',
-  'WS_EX_APPWINDOW',
-  'ConfigureSeamlessOverlay',
-  'GetAsyncKeyState',
-  'AttachThreadInput',
+  '--start-fullscreen',
   'Start-Sleep -Milliseconds 900',
   '--remote-debugging-port=0',
+  'GetAsyncKeyState',
+  'AttachThreadInput',
 ]) {
   assert.ok(launcherPs1Src.includes(token), `launch-antigravity.ps1 must include ${token}`);
 }
@@ -80,8 +78,8 @@ if (process.platform === 'win32') {
     ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'launch-antigravity.ps1'), '-SplashOnly', '-DryRun'],
     { encoding: 'utf8' },
   ));
+  assert.equal(dryPs.splashFramelessFullscreen, true, 'launcher DryRun must report splashFramelessFullscreen=true');
   assert.equal(dryPs.allowSkip, true, 'launcher DryRun must report allowSkip=true');
-  assert.equal(dryPs.hideFromTaskbar, true, 'launcher DryRun must report hideFromTaskbar=true');
 }
 
 // 2. Validate 118 IUPAC elements, Gemini Star geometry, 40 interior slots, and 7 ripple colors

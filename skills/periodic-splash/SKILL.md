@@ -10,8 +10,8 @@ This skill belongs to the `antigravity-periodic-splash` Antigravity plugin. All 
 ## Safety & Architecture Guarantees
 
 - **100% Non-invasive pre-launch (matching `antigravity-welcome-splash`)**: Zero modification of `Antigravity.exe`, zero CDP injection, zero background sidecar daemon. Desktop integration works strictly by backing up and updating Windows Desktop / Start Menu shortcuts to invoke `launch-antigravity.vbs`.
-- **Splash opens first, zero second popup**: At `t = 0.0s`, the borderless taskbar-hidden (`WS_EX_TOOLWINDOW`, zero extra taskbar / Alt-Tab icon) splash window opens immediately. `900ms` later, real `Antigravity.exe --remote-debugging-port=0` launches silently behind it and is revealed seamlessly when the animation ends.
-- **Host-adaptive sizing (no forced fullscreen)**: Reads `%APPDATA%\Antigravity\window_state.json` with Per-Monitor DPI v2 and tracks the real Antigravity client bounds via `DwmGetWindowAttribute` + `ResizeObserver`. Do NOT force OS fullscreen unless the user explicitly passes `-TrueFullscreen`.
+- **Splash opens first, 100% frameless (zero titlebar / borders)**: At `t = 0.0s`, the splash launches via Chromium `--start-fullscreen` pinned `HWND_TOPMOST` (eliminating Chromium Views' custom `--app=` titlebar and borders, matching `antigravity-welcome-splash`), without calling `SW_HIDE` or resizing it out of fullscreen. `900ms` later, real `Antigravity.exe --remote-debugging-port=0` launches silently behind it and is revealed cleanly in the user's saved window state when the animation ends.
+- **Host-adaptive rendering (no forced app F11)**: `index.html` scales the `1440×810` logical stage isotropically via `ResizeObserver` across any display ratio with zero clipping. The real Antigravity window keeps its saved maximized/restored state (F11 is only sent when `-TrueFullscreen` is explicitly passed).
 - **Instant `Esc` exit**: Supports `Esc` / `Space` / `Enter` / click / top-right `ESC 退出` pill (with Win32 `GetAsyncKeyState(VK_ESCAPE)` fallback so `Esc` always exits immediately).
 - **Deterministic & restrained**: Zero `Math.random()`, exact 118 IUPAC elements, muted by default (`sound: false`).
 
