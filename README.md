@@ -2,6 +2,34 @@
 
 克制、精密、以 60fps 为目标的横屏 16:9 **Google Antigravity** 原生启动动画插件（`v1.4.0`）。采用非侵入式预启动包装器架构（不修改 `Antigravity.exe`、不向应用注入 CDP、无常驻 Sidecar 守护进程）：双击桌面图标时**纯无边框动画先于主窗口铺开**，后台拉起 `Antigravity.exe`，播完（或按 `Esc` 跳过）露出主界面。
 
+## 动画预演
+
+以下画面由当前仓库 **v1.4.0 的真实 Canvas 动画引擎**直接渲染，分辨率为 **1920×1080**，均未后期绘制或合成。预演第 02 张使用 `1 H / 2 He / 6 C / 10 Ne / 18 Ar` 演示动态模型识别，其中 `18 Ar · Gemini Argon` 带新模型扩散环与微闪；实际高亮由本机检测结果决定。
+
+![八阶段动画预演总览](previews/overview.jpg)
+
+| 周期表逐格显现 | Gemini 元素模型点亮 |
+| :---: | :---: |
+| [![周期表逐格显现](previews/01-periodic-table-reveal.png)](previews/01-periodic-table-reveal.png) | [![Gemini 元素模型点亮与新模型微标](previews/02-gemini-models-highlight.png)](previews/02-gemini-models-highlight.png) |
+| `0.00–2.20s` · 118 个真实 IUPAC 元素逐格点亮，镜头缓慢推近。 | `2.20–2.90s` · 已识别模型着色并展开标签，新模型带克制的细环与星芒。 |
+
+| 元素汇聚成星形轮廓 | 单色 Gemini 星体 |
+| :---: | :---: |
+| [![元素汇聚成冷银四角星轮廓](previews/03-star-outline-convergence.png)](previews/03-star-outline-convergence.png) | [![单色 Gemini 四角星](previews/04-monochrome-gemini-star.png)](previews/04-monochrome-gemini-star.png) |
+| `3.65–4.55s` · 普通元素与 Gemini 节点沿轨迹汇聚，先堆叠冷银轮廓。 | `4.88s` · 内部填充完成，单色星体成形。 |
+
+| 四色 Gemini 四角星 | 反重力 3D 拱峰 |
+| :---: | :---: |
+| [![四色 Gemini 四角星](previews/05-gemini-four-color-star.png)](previews/05-gemini-four-color-star.png) | [![Antigravity 反重力 3D 拱峰](previews/06-antigravity-3d-peak.png)](previews/06-antigravity-3d-peak.png) |
+| `5.38s` · 星体染上 Gemini 红、黄、绿、蓝渐变。 | `6.68s` · 星体后仰进入 3D，中心向上拉起为四足拱峰。 |
+
+| 官方 Antigravity 标志 | 七层彩色拱形涟漪 |
+| :---: | :---: |
+| [![官方 Antigravity 彩色标志](previews/07-antigravity-official-logo.png)](previews/07-antigravity-official-logo.png) | [![七层同心彩色拱形涟漪收尾](previews/08-portal-ripple-outro.png)](previews/08-portal-ripple-outro.png) |
+| `8.00s` · 四足叠合锁定为官方渐变标志，柔光呼吸。 | `8.85s` · 七层彩色拱形由中心扩散穿屏，随后显露已预热的主窗口。 |
+
+点击任一图片可查看仓库内的 1920×1080 原图。全部素材位于 [`previews/`](./previews/)，可在本地执行 `launch-antigravity.ps1 -SplashOnly` 实时预览完整动画。
+
 ## 快速安装与启用
 
 ### 方式 1：使用 Antigravity CLI 安装（推荐）
@@ -110,6 +138,7 @@ agy plugin validate . --strict
 antigravity-periodic-splash/
 ├── plugin.json                      # Antigravity 原生插件清单
 ├── assets/logo.svg                  # 官方 Antigravity 矢量图标
+├── previews/                        # 1920×1080 真实引擎预演图与八阶段总览
 ├── skills/periodic-splash/SKILL.md  # 插件内置技能说明
 ├── periodic-data.js                 # 118 个 IUPAC 元素与英文名映射、官方矢量轮廓采样（UMD）
 ├── detected-models.js               # 已识别 Google Gemini 元素模型本地缓存（零延迟启动）

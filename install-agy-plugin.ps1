@@ -77,6 +77,7 @@ if (Test-Path -LiteralPath $legacySidecars) {
 $items = @(
   'plugin.json',
   'assets',
+  'previews',
   'skills',
   'periodic-data.js',
   'detected-models.js',

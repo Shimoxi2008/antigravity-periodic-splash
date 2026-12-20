@@ -44,6 +44,10 @@
 - Isolated Windows tests: shortcut backup/restore preserved quoted arguments and description; zero shortcut targets returned exit1; junction victim canary survived installation; installed copy self-upgrade succeeded.
 - Headless Chrome with optional sound enabled completed 1080p@2x playback with 0 page errors; internal DPR capped to1.7 (3264×1836), average ~18ms/frame in the test host.
 
+### Documentation & previews
+
+- Added eight 1920×1080 preview stills rendered by the real v1.4.0 Canvas engine and a labeled eight-stage `previews/overview.jpg`; README now opens with the gallery and timeline annotations.
+
 ## 1.3.0 — 2026-12-19
 
 - Auto-detection of official Google Gemini element models, cached highlights and new-model cue.
