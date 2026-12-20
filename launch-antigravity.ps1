@@ -31,6 +31,20 @@ public struct PeriodicSplashRect {
   public int Bottom;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+public struct PeriodicSplashPoint {
+  public int X;
+  public int Y;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct PeriodicSplashMonitorInfo {
+  public int cbSize;
+  public PeriodicSplashRect rcMonitor;
+  public PeriodicSplashRect rcWork;
+  public uint dwFlags;
+}
+
 public static class PeriodicSplashWin32 {
   public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
   public const uint SWP_NOSIZE = 0x0001;
@@ -93,6 +107,25 @@ public static class PeriodicSplashWin32 {
 
   [DllImport("user32.dll")]
   public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, out PeriodicSplashRect pvParam, uint fWinIni);
+
+  [DllImport("user32.dll")]
+  private static extern IntPtr MonitorFromPoint(PeriodicSplashPoint pt, uint dwFlags);
+
+  [DllImport("user32.dll")]
+  private static extern bool GetMonitorInfo(IntPtr hMonitor, ref PeriodicSplashMonitorInfo lpmi);
+
+  public static PeriodicSplashRect GetMonitorRect(int x, int y, bool workArea) {
+    PeriodicSplashPoint pt;
+    pt.X = x;
+    pt.Y = y;
+    IntPtr mon = MonitorFromPoint(pt, 2); // MONITOR_DEFAULTTONEAREST
+    PeriodicSplashMonitorInfo info = new PeriodicSplashMonitorInfo();
+    info.cbSize = Marshal.SizeOf(typeof(PeriodicSplashMonitorInfo));
+    if (mon != IntPtr.Zero && GetMonitorInfo(mon, ref info)) return workArea ? info.rcWork : info.rcMonitor;
+    PeriodicSplashRect fallback = new PeriodicSplashRect();
+    fallback.Left = 0; fallback.Top = 0; fallback.Right = 1920; fallback.Bottom = 1080;
+    return fallback;
+  }
 
   [DllImport("user32.dll")]
   public static extern bool GetWindowRect(IntPtr hWnd, out PeriodicSplashRect lpRect);
@@ -319,6 +352,28 @@ $hardTimeoutSec = [Math]::Max(16.0, [Math]::Ceiling((9.60 + $cfgHold) / $cfgSpee
 # Resolve initial target window bounds matching Antigravity's saved window state (no forced fullscreen)
 $workArea = New-Object PeriodicSplashRect
 [PeriodicSplashWin32]::SystemParametersInfo([PeriodicSplashWin32]::SPI_GETWORKAREA, 0, [ref]$workArea, 0) | Out-Null
+$monitorArea = [PeriodicSplashWin32]::GetMonitorRect($workArea.Left + 1, $workArea.Top + 1, $false)
+
+# Saved window bounds select the target monitor even when the previous window was maximized/fullscreen.
+$savedWindowState = $null
+if (Test-Path -LiteralPath $WinStatePath) {
+  try { $savedWindowState = Get-Content -LiteralPath $WinStatePath -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
+}
+if ($savedWindowState) {
+  $savedProps = @($savedWindowState.PSObject.Properties.Name)
+  if (($savedProps -contains 'x') -and ($savedProps -contains 'y')) {
+    try {
+      $savedX = [int]$savedWindowState.x
+      $savedY = [int]$savedWindowState.y
+      $savedW = if (($savedProps -contains 'width') -and ([int]$savedWindowState.width -ge 1)) { [int]$savedWindowState.width } else { 1 }
+      $savedH = if (($savedProps -contains 'height') -and ([int]$savedWindowState.height -ge 1)) { [int]$savedWindowState.height } else { 1 }
+      $probeX = $savedX + [int]($savedW / 2)
+      $probeY = $savedY + [int]($savedH / 2)
+      $monitorArea = [PeriodicSplashWin32]::GetMonitorRect($probeX, $probeY, $false)
+      $workArea = [PeriodicSplashWin32]::GetMonitorRect($probeX, $probeY, $true)
+    } catch {}
+  }
+}
 $waW = [Math]::Max(640, $workArea.Right - $workArea.Left)
 $waH = [Math]::Max(400, $workArea.Bottom - $workArea.Top)
 
@@ -338,21 +393,28 @@ if ($hasCustomSize) {
   $targetH = $Height
   $targetX = $workArea.Left + [int](($waW - $targetW) / 2)
   $targetY = $workArea.Top + [int](($waH - $targetH) / 2)
-} elseif (Test-Path -LiteralPath $WinStatePath) {
+} elseif ($savedWindowState) {
   try {
-    $ws = Get-Content -LiteralPath $WinStatePath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $ws = $savedWindowState
     if ($null -ne $ws.isFullScreen -and [bool]$ws.isFullScreen) { $isFullScreen = $true }
     if ($null -ne $ws.isMaximized)  { $isMaximized = [bool]$ws.isMaximized }
-    if (-not $isFullScreen -and -not $isMaximized) {
-      if ([int]$ws.width -ge 320 -and [int]$ws.height -ge 240) {
-        $targetX = [int]$ws.x
-        $targetY = [int]$ws.y
-        $targetW = [int]$ws.width
-        $targetH = [int]$ws.height
-      }
+    if ([int]$ws.width -ge 320 -and [int]$ws.height -ge 240) {
+      $targetX = [int]$ws.x
+      $targetY = [int]$ws.y
+      $targetW = [int]$ws.width
+      $targetH = [int]$ws.height
+    } elseif (-not $isFullScreen -and -not $isMaximized) {
+      $targetX = $workArea.Left
+      $targetY = $workArea.Top
+      $targetW = $waW
+      $targetH = $waH
     }
   } catch {}
 }
+$splashBoundsX = [int]$monitorArea.Left
+$splashBoundsY = [int]$monitorArea.Top
+$splashBoundsW = [Math]::Max(320, [int]($monitorArea.Right - $monitorArea.Left))
+$splashBoundsH = [Math]::Max(240, [int]($monitorArea.Bottom - $monitorArea.Top))
 
 # Prefer Chrome for crisp Chromium --app rendering, fallback to Edge
 $browserCandidates = @(
@@ -397,18 +459,66 @@ if ($DryRun) {
   exit 0
 }
 
+function Write-OwnedPidFile {
+  param($Process)
+  if (-not $Process) { return }
+  try {
+    $record = [ordered]@{
+      pid = $Process.Id
+      startTimeUtc = $Process.StartTime.ToUniversalTime().ToString('o')
+      executablePath = $browserExe
+      profileDir = $ProfileDir
+    }
+    $tmp = "$PidFile.$($Process.Id).tmp"
+    [System.IO.File]::WriteAllText($tmp, ($record | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $tmp -Destination $PidFile -Force -ErrorAction SilentlyContinue
+  } catch {}
+}
+
+function Remove-OwnedPidFile {
+  param([int]$ExpectedPid)
+  try {
+    if (-not (Test-Path -LiteralPath $PidFile)) { return }
+    $raw = Get-Content -LiteralPath $PidFile -Raw -Encoding UTF8
+    $record = $raw | ConvertFrom-Json
+    if ($ExpectedPid -gt 0 -and [int]$record.pid -eq $ExpectedPid) {
+      Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
+    }
+  } catch {}
+}
+
+# One launcher per interactive Windows session: double-clicks do not fight over the profile.
+$launcherMutex = New-Object System.Threading.Mutex($false, 'Local\AntigravityPeriodicSplashLauncher')
+$mutexOwned = $false
+try { $mutexOwned = $launcherMutex.WaitOne(0) }
+catch [System.Threading.AbandonedMutexException] { $mutexOwned = $true }
+if (-not $mutexOwned) {
+  $launcherMutex.Dispose()
+  exit 0
+}
+
+try {
 if (-not (Test-Path -LiteralPath $ProfileDir)) {
   New-Item -ItemType Directory -Path $ProfileDir -Force | Out-Null
 }
 
-# Terminate any stale splash browser left holding the profile lock
+# Terminate only a verified splash browser from this isolated profile. Legacy/plain PID files and reused PIDs are ignored.
 if (Test-Path -LiteralPath $PidFile) {
   try {
-    $oldPidRaw = (Get-Content -LiteralPath $PidFile -Raw -Encoding UTF8).Trim()
-    $oldPid = 0
-    if ([int]::TryParse($oldPidRaw, [ref]$oldPid) -and $oldPid -gt 0) {
+    $oldRecord = (Get-Content -LiteralPath $PidFile -Raw -Encoding UTF8) | ConvertFrom-Json
+    $oldPid = [int]$oldRecord.pid
+    if ($oldPid -gt 0 -and $oldRecord.startTimeUtc -and $oldRecord.executablePath -and $oldRecord.profileDir) {
       $oldProc = Get-Process -Id $oldPid -ErrorAction SilentlyContinue
-      if ($oldProc -and $oldProc.ProcessName -match '^(chrome|msedge)$') {
+      $cimOld = Get-CimInstance Win32_Process -Filter "ProcessId=$oldPid" -ErrorAction SilentlyContinue
+      $expectedStart = [DateTime]::Parse([string]$oldRecord.startTimeUtc).ToUniversalTime()
+      $actualStart = if ($oldProc) { $oldProc.StartTime.ToUniversalTime() } else { [DateTime]::MinValue }
+      $startMatches = ([Math]::Abs(($actualStart - $expectedStart).TotalSeconds) -lt 1.5)
+      $pathMatches = $false
+      if ($cimOld -and $cimOld.ExecutablePath -and $oldRecord.executablePath) {
+        try { $pathMatches = [string]::Equals([IO.Path]::GetFullPath([string]$cimOld.ExecutablePath), [IO.Path]::GetFullPath([string]$oldRecord.executablePath), [StringComparison]::OrdinalIgnoreCase) } catch {}
+      }
+      $profileMatches = ($cimOld -and $cimOld.CommandLine -and ([string]$oldRecord.profileDir -eq $ProfileDir) -and ($cimOld.CommandLine.IndexOf($ProfileDir, [StringComparison]::OrdinalIgnoreCase) -ge 0))
+      if ($oldProc -and $startMatches -and $pathMatches -and $profileMatches) {
         Stop-Process -Id $oldPid -Force -ErrorAction SilentlyContinue
         Start-Sleep -Milliseconds 120
       }
@@ -474,7 +584,7 @@ try {
     }
     $splashProc = Start-Process -FilePath $browserExe -ArgumentList $browserArgs -PassThru
     if ($splashProc) {
-      Set-Content -LiteralPath $PidFile -Value ([string]$splashProc.Id) -Encoding UTF8
+      Write-OwnedPidFile $splashProc
     }
 
     # Locate splash HWND quickly and pin it topmost (never SW_HIDE/resize frameless fullscreen!)
@@ -494,8 +604,8 @@ try {
           [PeriodicSplashWin32]::SetWindowPos(
             $splashHwnd,
             [PeriodicSplashWin32]::HWND_TOPMOST,
-            0, 0, 0, 0,
-            [PeriodicSplashWin32]::SWP_NOMOVE -bor [PeriodicSplashWin32]::SWP_NOSIZE -bor [PeriodicSplashWin32]::SWP_SHOWWINDOW
+            $splashBoundsX, $splashBoundsY, $splashBoundsW, $splashBoundsH,
+            [PeriodicSplashWin32]::SWP_FRAMECHANGED -bor [PeriodicSplashWin32]::SWP_SHOWWINDOW
           ) | Out-Null
         } else {
           [PeriodicSplashWin32]::ConfigureSeamlessOverlay($splashHwnd, $lastX, $lastY, $lastW, $lastH, $false)
@@ -584,8 +694,8 @@ try {
             [PeriodicSplashWin32]::SetWindowPos(
               $splashHwnd,
               [PeriodicSplashWin32]::HWND_TOPMOST,
-              0, 0, 0, 0,
-              [PeriodicSplashWin32]::SWP_NOMOVE -bor [PeriodicSplashWin32]::SWP_NOSIZE -bor [PeriodicSplashWin32]::SWP_SHOWWINDOW
+              $splashBoundsX, $splashBoundsY, $splashBoundsW, $splashBoundsH,
+              [PeriodicSplashWin32]::SWP_FRAMECHANGED -bor [PeriodicSplashWin32]::SWP_SHOWWINDOW
             ) | Out-Null
           } else {
             [PeriodicSplashWin32]::ConfigureSeamlessOverlay($splashHwnd, $lastX, $lastY, $lastW, $lastH, $false)
@@ -607,8 +717,8 @@ try {
               [PeriodicSplashWin32]::SetWindowPos(
                 $splashHwnd,
                 [PeriodicSplashWin32]::HWND_TOPMOST,
-                0, 0, 0, 0,
-                [PeriodicSplashWin32]::SWP_NOMOVE -bor [PeriodicSplashWin32]::SWP_NOSIZE -bor [PeriodicSplashWin32]::SWP_SHOWWINDOW
+                $splashBoundsX, $splashBoundsY, $splashBoundsW, $splashBoundsH,
+                [PeriodicSplashWin32]::SWP_FRAMECHANGED -bor [PeriodicSplashWin32]::SWP_SHOWWINDOW
               ) | Out-Null
               [PeriodicSplashWin32]::ForceForeground($splashHwnd)
             }
@@ -667,7 +777,8 @@ try {
     }
   }
 } finally {
-  Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
+  $ownedPid = if ($splashProc) { [int]$splashProc.Id } else { 0 }
+  Remove-OwnedPidFile $ownedPid
 }
 
 # 4. Reveal and focus the already-loaded Antigravity window cleanly
@@ -693,11 +804,16 @@ if (-not $SplashOnly) {
       if ([PeriodicSplashWin32]::GetWindowBounds($agyHwnd, [ref]$rect)) {
         $monW = $workArea.Right - $workArea.Left
         $monH = $workArea.Bottom - $workArea.Top
-        if (($rect.Right - $rect.Left) -lt $monW -or ($rect.Bottom - $rect.Top) -lt $monH) {
+        $fgNow = [PeriodicSplashWin32]::GetForegroundWindow()
+        if ($fgNow -eq $agyHwnd -and (($rect.Right - $rect.Left) -lt $monW -or ($rect.Bottom - $rect.Top) -lt $monH)) {
           $wshell = New-Object -ComObject WScript.Shell
           $wshell.SendKeys('{F11}')
         }
       }
     }
   }
+}
+} finally {
+  if ($mutexOwned) { try { $launcherMutex.ReleaseMutex() } catch {} }
+  try { $launcherMutex.Dispose() } catch {}
 }

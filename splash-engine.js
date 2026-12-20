@@ -88,6 +88,7 @@
   };
 
   var BASELINE_Z = [1, 2, 6, 10];
+  var MAX_ACTIVE_MODELS = 24;
 
   function parseValidZList(raw) {
     if (!Array.isArray(raw)) return [];
@@ -129,10 +130,10 @@
       modelSyncIntervalHours: Number.isFinite(syncHrs) ? clamp(syncHrs, 0, 168) : DEFAULT_CONFIG.modelSyncIntervalHours,
       highlightNewModels: src.highlightNewModels === undefined ? DEFAULT_CONFIG.highlightNewModels : !!src.highlightNewModels,
       newModelHighlightDays: Number.isFinite(hlDays) ? clamp(Math.round(hlDays), 1, 30) : DEFAULT_CONFIG.newModelHighlightDays,
-      customModelZ: parseValidZList(src.customModelZ)
+      customModelZ: parseValidZList(src.customModelZ).slice(0, MAX_ACTIVE_MODELS)
     };
     if (Array.isArray(src.overrideModels)) {
-      out.overrideModels = parseValidZList(src.overrideModels);
+      out.overrideModels = parseValidZList(src.overrideModels).slice(0, MAX_ACTIVE_MODELS);
     }
     if (Array.isArray(src.overrideNewZ)) {
       out.overrideNewZ = parseValidZList(src.overrideNewZ);
@@ -250,7 +251,7 @@
     return box.x >= 16 && box.y >= 16 && (box.x + box.w) <= (STAGE_W - 16) && (box.y + box.h) <= (STAGE_H - 16);
   }
 
-  function resolveActiveTargets(config, detectedModels) {
+  function resolveActiveTargets(config, detectedModels, nowMs) {
     var classicByZ = {};
     for (var cg = 0; cg < Data.GEMINI_TARGETS.length; cg++) {
       classicByZ[Data.GEMINI_TARGETS[cg].z] = Data.GEMINI_TARGETS[cg];
@@ -262,17 +263,30 @@
 
     if (dm && Array.isArray(dm.newZ)) {
       var dmNew = parseValidZList(dm.newZ);
-      for (var ni = 0; ni < dmNew.length; ni++) newSet[dmNew[ni]] = true;
+      var acknowledged = new Set(parseValidZList(dm.acknowledgedZ || []));
+      var highlightMs = config.newModelHighlightDays * 86400 * 1000;
+      var cacheUpdatedMs = Date.parse(dm.updatedAt || '');
+      var clockMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+      for (var ni = 0; ni < dmNew.length; ni++) {
+        var nz = dmNew[ni];
+        if (acknowledged.has(nz)) continue;
+        var firstSeen = dm.firstSeenByZ && typeof dm.firstSeenByZ === 'object' ? dm.firstSeenByZ[String(nz)] : null;
+        var firstSeenMs = firstSeen ? Date.parse(firstSeen) : NaN;
+        var referenceMs = Number.isFinite(firstSeenMs) ? firstSeenMs : cacheUpdatedMs;
+        // Legacy/hand-written caches without timestamps remain supported.
+        if (Number.isFinite(referenceMs) && (clockMs - referenceMs) > highlightMs) continue;
+        newSet[nz] = true;
+      }
     }
 
     if (Array.isArray(config.overrideModels) && config.overrideModels.length > 0) {
-      zList = config.overrideModels.slice(0, 24);
+      zList = config.overrideModels.slice(0, MAX_ACTIVE_MODELS);
       newSet = {};
       if (Array.isArray(config.overrideNewZ)) {
         for (var oi = 0; oi < config.overrideNewZ.length; oi++) newSet[config.overrideNewZ[oi]] = true;
       }
     } else if (config.modelScope === 'manual' && config.customModelZ.length > 0) {
-      zList = config.customModelZ.slice(0, 24);
+      zList = config.customModelZ.slice(0, MAX_ACTIVE_MODELS);
       var baseSet = {};
       for (var bi = 0; bi < BASELINE_Z.length; bi++) baseSet[BASELINE_Z[bi]] = true;
       for (var mi = 0; mi < zList.length; mi++) {
@@ -285,7 +299,7 @@
       if (!rawList && Array.isArray(dm.models) && dm.models.length > 0) {
         rawList = dm.models.map(function (m) { return m && m.z; });
       }
-      zList = parseValidZList(rawList).slice(0, 24);
+      zList = parseValidZList(rawList).slice(0, MAX_ACTIVE_MODELS);
     }
 
     if (zList.length === 0) {
@@ -484,7 +498,10 @@
   // Build deterministic 9.60s scene plan (ALL 118 elements converge into the center Gemini Star!)
   function buildScenePlan(rawConfig, detectedModels) {
     var config = sanitizeConfig(rawConfig);
-    var activeTargets = resolveActiveTargets(config, detectedModels);
+    var evaluationNowMs = rawConfig && Number.isFinite(Number(rawConfig.evaluationNowMs))
+      ? Number(rawConfig.evaluationNowMs)
+      : Date.now();
+    var activeTargets = resolveActiveTargets(config, detectedModels, evaluationNowMs);
     var geminiByZ = {};
     for (var g = 0; g < activeTargets.length; g++) {
       geminiByZ[activeTargets[g].z] = activeTargets[g];
@@ -535,6 +552,7 @@
       ? TIMING.GEMINI_STAGGER
       : Math.min(TIMING.GEMINI_STAGGER, 0.38 / Math.max(1, geminiItems.length - 1));
     var usedU = {};
+    var takenU = [];
     var reservedU = [];
     var assignedLandmarks = new Array(geminiItems.length);
 
@@ -545,6 +563,7 @@
         if (!usedU[prefU]) {
           usedU[prefU] = true;
           assignedLandmarks[g1] = prefU;
+          takenU.push(prefU);
         }
       }
     }
@@ -555,16 +574,45 @@
       Data.STAR_LANDMARKS.bottomTip,
       Data.STAR_LANDMARKS.rightTip
     ].filter(function (u) { return !usedU[u]; });
-    var extraPool = (Data.EXTRA_STAR_LANDMARKS || []).slice();
+    var extraPool = (Data.EXTRA_STAR_LANDMARKS || []).filter(function (u) { return !usedU[u]; });
 
     function pickNearestLandmark(homeAngle, pool) {
+      for (var fi = pool.length - 1; fi >= 0; fi--) {
+        if (takenU.indexOf(pool[fi]) >= 0) pool.splice(fi, 1);
+      }
+      if (pool.length === 0) return undefined;
       var bestIdx = 0, bestDiff = Infinity;
       for (var pi = 0; pi < pool.length; pi++) {
         var sp = Data.sampleStarAtFraction(pool[pi]);
         var diff = Math.abs(shortestAngleDiff(homeAngle, Math.atan2(sp.y, sp.x)));
         if (diff < bestDiff) { bestDiff = diff; bestIdx = pi; }
       }
-      return pool.splice(bestIdx, 1)[0];
+      var picked = pool.splice(bestIdx, 1)[0];
+      if (picked !== undefined) takenU.push(picked);
+      return picked;
+    }
+
+    function pickFarthestOutlineU(homeAngle) {
+      var bestU = 0, bestClearance = -1, bestAngleDiff = Infinity;
+      var samples = 720;
+      for (var si = 0; si < samples; si++) {
+        var u = si / samples;
+        var clearance = Infinity;
+        for (var ti = 0; ti < takenU.length; ti++) {
+          var d = Math.abs(u - takenU[ti]);
+          clearance = Math.min(clearance, Math.min(d, 1 - d));
+        }
+        if (clearance <= 0) continue;
+        var sp = Data.sampleStarAtFraction(u);
+        var angleDiff = Math.abs(shortestAngleDiff(homeAngle, Math.atan2(sp.y, sp.x)));
+        if (clearance > bestClearance + 1e-7 || (Math.abs(clearance - bestClearance) <= 1e-7 && angleDiff < bestAngleDiff)) {
+          bestClearance = clearance;
+          bestAngleDiff = angleDiff;
+          bestU = u;
+        }
+      }
+      takenU.push(bestU);
+      return bestU;
     }
 
     for (var g2 = 0; g2 < geminiItems.length; g2++) {
@@ -574,7 +622,9 @@
       } else if (extraPool.length > 0) {
         assignedLandmarks[g2] = pickNearestLandmark(geminiItems[g2].homeAngle, extraPool);
       } else {
-        assignedLandmarks[g2] = (g2 / Math.max(1, geminiItems.length));
+        // With every named anchor occupied, keep adding unique outline slots by
+        // farthest-point sampling; never stack late models on an earlier slot.
+        assignedLandmarks[g2] = pickFarthestOutlineU(geminiItems[g2].homeAngle);
       }
     }
 
@@ -658,7 +708,8 @@
       tableLabels: tableLabels,
       timing: TIMING,
       totalActiveDuration: TIMING.SETTLE_END,
-      totalDuration: TIMING.SETTLE_END + config.holdDuration
+      totalDuration: TIMING.SETTLE_END + config.holdDuration,
+      maxActiveModels: MAX_ACTIVE_MODELS
     };
   }
 
@@ -761,7 +812,10 @@
 
   // Pure deterministic frame state at timestamp t (seconds)
   function evaluateFrame(tRaw, plan) {
-    var t = Math.max(0, Number(tRaw) || 0);
+    var realT = Math.max(0, Number(tRaw) || 0);
+    // After the active timeline ends, hold the final settled portal frame for
+    // the configured holdDuration instead of animating into a blank canvas.
+    var t = Math.min(realT, TIMING.SETTLE_END);
     var cfg = plan.config;
     var cam = evaluateCamera(t);
     var morph = evaluateMorph3D(t);
@@ -902,7 +956,7 @@
       monoStarAlpha: monoStarAlpha,
       starColorReveal: starColorReveal,
       globalOpacity: 1,
-      isComplete: t >= TIMING.SETTLE_END + cfg.holdDuration
+      isComplete: realT >= TIMING.SETTLE_END + cfg.holdDuration
     };
   }
 
@@ -1468,37 +1522,76 @@
   }
 
   // Optional restrained Web Audio synthesizer (strictly muted unless sound: true)
-  function createAudioController(enabled) {
-    var ctx = null, liftPlayed = false, morphPlayed = false, lockPlayed = false, portalPlayed = false, active = !!enabled;
+  function createAudioController(enabled, initialSpeed) {
+    var ctx = null, master = null, activeSources = [];
+    var liftPlayed = false, morphPlayed = false, lockPlayed = false, portalPlayed = false;
+    var active = !!enabled;
+    var speed = Math.max(0.5, Math.min(2, Number(initialSpeed) || 1));
+    var lastT = 0;
+
+    function track(src) {
+      activeSources.push(src);
+      src.addEventListener('ended', function () {
+        var idx = activeSources.indexOf(src);
+        if (idx >= 0) activeSources.splice(idx, 1);
+      });
+    }
+    function stopActive(fadeSec) {
+      if (!ctx) { activeSources = []; return; }
+      var now = ctx.currentTime;
+      var fade = Math.max(0.02, Number(fadeSec) || 0);
+      try {
+        master.gain.cancelScheduledValues(now);
+        master.gain.setValueAtTime(master.gain.value, now);
+        master.gain.linearRampToValueAtTime(0.0001, now + fade);
+      } catch (_) {}
+      for (var i = 0; i < activeSources.length; i++) {
+        try { activeSources[i].stop(now + fade); } catch (_) {}
+      }
+      activeSources = [];
+    }
     function ensureContext() {
       if (!active || typeof window === 'undefined') return null;
       var AudioCtor = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtor) return null;
-      if (!ctx) { try { ctx = new AudioCtor(); } catch (_err) { return null; } }
+      if (!ctx || ctx.state === 'closed') {
+        try {
+          ctx = new AudioCtor();
+          master = ctx.createGain();
+          master.connect(ctx.destination);
+        } catch (_err) { ctx = null; master = null; return null; }
+      }
+      if (master) {
+        try {
+          master.gain.cancelScheduledValues(ctx.currentTime);
+          master.gain.setValueAtTime(1, ctx.currentTime);
+        } catch (_) {}
+      }
       if (ctx.state === 'suspended') ctx.resume().catch(function () {});
       return ctx;
     }
+    function scaled(sec) { return sec / speed; }
     function playAirLift() {
       var ac = ensureContext(); if (!ac) return;
-      var now = ac.currentTime, dur = 0.72, bufLen = Math.floor(ac.sampleRate * dur);
+      var now = ac.currentTime, dur = scaled(0.72), bufLen = Math.max(1, Math.floor(ac.sampleRate * dur));
       var buf = ac.createBuffer(1, bufLen, ac.sampleRate), ch = buf.getChannelData(0);
       for (var i = 0; i < bufLen; i++) ch[i] = detHash(i * 0.73 + 1.9) * 2 - 1;
       var src = ac.createBufferSource(); src.buffer = buf;
       var lp = ac.createBiquadFilter(); lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(120, now); lp.frequency.exponentialRampToValueAtTime(320, now + 0.28); lp.frequency.exponentialRampToValueAtTime(100, now + dur);
+      lp.frequency.setValueAtTime(120, now); lp.frequency.exponentialRampToValueAtTime(320, now + scaled(0.28)); lp.frequency.exponentialRampToValueAtTime(100, now + dur);
       var gain = ac.createGain();
-      gain.gain.setValueAtTime(0.0001, now); gain.gain.linearRampToValueAtTime(0.042, now + 0.20); gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-      src.connect(lp); lp.connect(gain); gain.connect(ac.destination); src.start(now); src.stop(now + dur);
+      gain.gain.setValueAtTime(0.0001, now); gain.gain.linearRampToValueAtTime(0.042, now + scaled(0.20)); gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      src.connect(lp); lp.connect(gain); gain.connect(master); track(src); src.start(now); src.stop(now + dur + 0.02);
     }
     function playPeakSwell() {
       var ac = ensureContext(); if (!ac) return;
       var now = ac.currentTime, freqs = [330, 495];
       for (var i = 0; i < freqs.length; i++) {
         var osc = ac.createOscillator(); osc.type = 'sine';
-        osc.frequency.setValueAtTime(freqs[i], now); osc.frequency.exponentialRampToValueAtTime(freqs[i] * 1.25, now + 0.75);
+        osc.frequency.setValueAtTime(freqs[i], now); osc.frequency.exponentialRampToValueAtTime(freqs[i] * 1.25, now + scaled(0.75));
         var g = ac.createGain();
-        g.gain.setValueAtTime(0.0001, now); g.gain.linearRampToValueAtTime(0.018 / (i + 1), now + 0.25); g.gain.exponentialRampToValueAtTime(0.0001, now + 0.90);
-        osc.connect(g); g.connect(ac.destination); osc.start(now); osc.stop(now + 0.95);
+        g.gain.setValueAtTime(0.0001, now); g.gain.linearRampToValueAtTime(0.018 / (i + 1), now + scaled(0.25)); g.gain.exponentialRampToValueAtTime(0.0001, now + scaled(0.90));
+        osc.connect(g); g.connect(master); track(osc); osc.start(now); osc.stop(now + scaled(0.95) + 0.02);
       }
     }
     function playGlassChime() {
@@ -1507,33 +1600,67 @@
       for (var i = 0; i < freqs.length; i++) {
         var osc = ac.createOscillator(); osc.type = 'sine'; osc.frequency.setValueAtTime(freqs[i], now);
         var g = ac.createGain();
-        g.gain.setValueAtTime(0.0001, now); g.gain.linearRampToValueAtTime(gains[i], now + 0.015); g.gain.exponentialRampToValueAtTime(0.0001, now + 0.42 - i * 0.05);
-        osc.connect(g); g.connect(ac.destination); osc.start(now); osc.stop(now + 0.46);
+        g.gain.setValueAtTime(0.0001, now); g.gain.linearRampToValueAtTime(gains[i], now + scaled(0.015)); g.gain.exponentialRampToValueAtTime(0.0001, now + scaled(0.42 - i * 0.05));
+        osc.connect(g); g.connect(master); track(osc); osc.start(now); osc.stop(now + scaled(0.46) + 0.02);
       }
     }
     function playPortalWhoosh() {
       var ac = ensureContext(); if (!ac) return;
-      var now = ac.currentTime, dur = 0.95, bufLen = Math.floor(ac.sampleRate * dur);
+      var now = ac.currentTime, dur = scaled(0.95), bufLen = Math.max(1, Math.floor(ac.sampleRate * dur));
       var buf = ac.createBuffer(1, bufLen, ac.sampleRate), ch = buf.getChannelData(0);
       for (var i = 0; i < bufLen; i++) ch[i] = detHash(i * 1.13 + 3.7) * 2 - 1;
       var src = ac.createBufferSource(); src.buffer = buf;
       var bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 1.4;
-      bp.frequency.setValueAtTime(220, now); bp.frequency.exponentialRampToValueAtTime(920, now + 0.55); bp.frequency.exponentialRampToValueAtTime(280, now + dur);
+      bp.frequency.setValueAtTime(220, now); bp.frequency.exponentialRampToValueAtTime(920, now + scaled(0.55)); bp.frequency.exponentialRampToValueAtTime(280, now + dur);
       var gain = ac.createGain();
-      gain.gain.setValueAtTime(0.0001, now); gain.gain.linearRampToValueAtTime(0.032, now + 0.25); gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-      src.connect(bp); bp.connect(gain); gain.connect(ac.destination); src.start(now); src.stop(now + dur);
+      gain.gain.setValueAtTime(0.0001, now); gain.gain.linearRampToValueAtTime(0.032, now + scaled(0.25)); gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      src.connect(bp); bp.connect(gain); gain.connect(master); track(src); src.start(now); src.stop(now + dur + 0.02);
     }
+    var cues = [
+      { start: TIMING.LIFT_START, play: playAirLift, done: function () { return liftPlayed; }, mark: function () { liftPlayed = true; } },
+      { start: TIMING.MORPH_TILT_END, play: playPeakSwell, done: function () { return morphPlayed; }, mark: function () { morphPlayed = true; } },
+      { start: TIMING.MORPH_LOCK_END, play: playGlassChime, done: function () { return lockPlayed; }, mark: function () { lockPlayed = true; } },
+      { start: TIMING.PORTAL_HOLD_END, play: playPortalWhoosh, done: function () { return portalPlayed; }, mark: function () { portalPlayed = true; } }
+    ];
+    function clearFlags() { liftPlayed = false; morphPlayed = false; lockPlayed = false; portalPlayed = false; }
     return {
       unlock: function () { if (active) ensureContext(); },
-      reset: function (newEnabled) { if (newEnabled !== undefined) active = !!newEnabled; liftPlayed = false; morphPlayed = false; lockPlayed = false; portalPlayed = false; },
+      reset: function (newEnabled, newSpeed) {
+        if (newEnabled !== undefined) active = !!newEnabled;
+        if (newSpeed !== undefined) speed = Math.max(0.5, Math.min(2, Number(newSpeed) || 1));
+        stopActive(0.06);
+        clearFlags();
+        lastT = 0;
+        if (!active && ctx) {
+          try { ctx.close().catch(function () {}); } catch (_) {}
+          ctx = null; master = null;
+        }
+      },
       tick: function (t) {
         if (!active) return;
-        if (!liftPlayed && t >= TIMING.LIFT_START) { liftPlayed = true; playAirLift(); }
-        if (!morphPlayed && t >= TIMING.MORPH_TILT_END) { morphPlayed = true; playPeakSwell(); }
-        if (!lockPlayed && t >= TIMING.MORPH_LOCK_END) { lockPlayed = true; playGlassChime(); }
-        if (!portalPlayed && t >= TIMING.PORTAL_HOLD_END) { portalPlayed = true; playPortalWhoosh(); }
+        var prevT = lastT;
+        lastT = t;
+        if (t < prevT - 0.05) return;
+        var jumped = (t - prevT) > 0.75;
+        var lastDue = -1;
+        if (jumped) {
+          for (var j = 0; j < cues.length; j++) if (t >= cues[j].start) lastDue = j;
+          for (var k = 0; k < cues.length; k++) {
+            if (k < lastDue) cues[k].mark();
+            else if (k === lastDue) { cues[k].mark(); cues[k].play(); }
+          }
+          return;
+        }
+        for (var i = 0; i < cues.length; i++) {
+          if (!cues[i].done() && t >= cues[i].start) { cues[i].mark(); cues[i].play(); }
+        }
       },
-      dispose: function () { if (ctx) { ctx.close().catch(function () {}); ctx = null; } }
+      dispose: function () {
+        active = false;
+        stopActive(0.03);
+        clearFlags();
+        if (ctx) { try { ctx.close().catch(function () {}); } catch (_) {} ctx = null; master = null; }
+      }
     };
   }
 
@@ -1550,6 +1677,7 @@
     LOGO_CENTER_X: LOGO_CENTER_X,
     LOGO_CENTER_Y: LOGO_CENTER_Y,
     LOGO_RADIUS: LOGO_RADIUS,
+    MAX_ACTIVE_MODELS: MAX_ACTIVE_MODELS,
     TIMING: TIMING,
     DEFAULT_CONFIG: DEFAULT_CONFIG,
     sanitizeConfig: sanitizeConfig,

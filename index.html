@@ -95,13 +95,15 @@
 
       var stage = document.getElementById('stage');
       var skipBtn = document.getElementById('skip-btn');
-      var ctx = stage.getContext('2d', { alpha: false });
+      var MAX_STAGE_PIXELS = 6000000;
+      var ctx = null;
+      try { ctx = stage.getContext('2d', { alpha: false }); } catch (e) {}
       var metrics = Engine.computeStageMetrics(
         Math.max(1, document.documentElement.clientWidth || window.innerWidth),
         Math.max(1, document.documentElement.clientHeight || window.innerHeight)
       );
       var plan = Engine.buildScenePlan(config, detectedModels);
-      var audio = Engine.createAudioController(config.sound);
+      var audio = Engine.createAudioController(config.sound, config.speed);
 
       var staticT = params.has('t') ? Number(params.get('t')) : null;
       var hasStatic = staticT !== null && Number.isFinite(staticT);
@@ -123,44 +125,58 @@
         }, 35);
       }
 
+      function failOpen(err) {
+        if (document.documentElement.dataset.failed === '1') return;
+        document.documentElement.dataset.failed = '1';
+        window.__PERIODIC_SPLASH_FAILED__ = true;
+        try { if (typeof console !== 'undefined' && console.warn) console.warn('[periodic-splash] fallback:', err); } catch (e) {}
+        if (rafId) { try { cancelAnimationFrame(rafId); } catch (e) {} rafId = 0; }
+        try { audio.dispose(); } catch (e) {}
+        if (isSplash) signalDone();
+      }
+
       function resize() {
         var vw = Math.max(1, document.documentElement.clientWidth || window.innerWidth);
         var vh = Math.max(1, document.documentElement.clientHeight || window.innerHeight);
-        var dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+        var rawDpr = Math.min(window.devicePixelRatio || 1, 2.5);
+        var budgetDpr = Math.sqrt(MAX_STAGE_PIXELS / Math.max(1, vw * vh));
+        var dpr = Math.round(Math.max(0.5, Math.min(rawDpr, budgetDpr)) * 100) / 100;
+        document.documentElement.dataset.renderDpr = String(dpr);
         stage.width = Math.round(vw * dpr);
         stage.height = Math.round(vh * dpr);
         stage.style.width = vw + 'px';
         stage.style.height = vh + 'px';
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        if (!ctx) throw new Error('Canvas 2D context unavailable');
+        ctx.setTransform(stage.width / vw, 0, 0, stage.height / vh, 0, 0);
         metrics = Engine.computeStageMetrics(vw, vh);
         drawAt(currentT);
       }
 
       function drawAt(t) {
         var state = Engine.evaluateFrame(t, plan);
-        if (!isSplash) {
-          // Preview stays crisp on the settled Antigravity logo instead of fading to blank
-          state.globalOpacity = 1;
-        }
+        // evaluateFrame already clamps completed/held frames to the final renderable state.
         Engine.renderFrame(ctx, state, metrics, config);
         return state;
       }
 
       function tick(now) {
-        var elapsed = ((now - startWall) * 0.001) * config.speed;
-        currentT = elapsed;
-        audio.tick(elapsed);
-        var state = drawAt(elapsed);
+        try {
+          var elapsed = ((now - startWall) * 0.001) * config.speed;
+          currentT = elapsed;
+          audio.tick(elapsed);
+          var state = drawAt(elapsed);
 
-        if (isSplash) {
-          if (state.isComplete) {
-            signalDone();
-            return;
+          if (isSplash) {
+            if (state.isComplete) {
+              audio.dispose();
+              signalDone();
+              return;
+            }
+            rafId = requestAnimationFrame(tick);
+          } else if (elapsed < Engine.TIMING.SETTLE_END + 0.05) {
+            rafId = requestAnimationFrame(tick);
           }
-          rafId = requestAnimationFrame(tick);
-        } else if (elapsed < Engine.TIMING.SETTLE_END + 0.05) {
-          rafId = requestAnimationFrame(tick);
-        }
+        } catch (err) { failOpen(err); }
       }
 
       function replay() {
@@ -168,7 +184,7 @@
         doneSent = false;
         currentT = 0;
         startWall = performance.now();
-        audio.reset(config.sound);
+        audio.reset(config.sound, config.speed);
         audio.unlock();
         drawAt(0);
         rafId = requestAnimationFrame(tick);
@@ -177,6 +193,7 @@
       function handleSkip() {
         if (isSplash && config.allowSkip) {
           if (rafId) cancelAnimationFrame(rafId);
+          audio.dispose();
           signalDone();
         }
       }
@@ -184,7 +201,9 @@
       window.addEventListener('resize', resize);
       if (typeof window.ResizeObserver === 'function') {
         try {
-          var ro = new window.ResizeObserver(function () { resize(); });
+          var ro = new window.ResizeObserver(function () {
+            try { resize(); } catch (err) { failOpen(err); }
+          });
           ro.observe(document.documentElement);
         } catch (e) {}
       }
@@ -212,38 +231,48 @@
         }
       }, true);
 
-      // Listen to live studio preview control messages (does not render any UI inside splash)
+      // Only the direct parent Studio frame may control a non-static preview.
       window.addEventListener('message', function (ev) {
+        if (isSplash || hasStatic || window.parent === window || ev.source !== window.parent) return;
+        var expectedOrigin = window.location.origin;
+        if (ev.origin !== expectedOrigin && !(expectedOrigin === 'null' && ev.origin === 'null')) return;
         var msg = ev && ev.data;
         if (!msg || typeof msg !== 'object') return;
-        if (msg.type === 'periodic-splash:config' && msg.config) {
-          config = Engine.sanitizeConfig(Object.assign({}, config, msg.config));
-          plan = Engine.buildScenePlan(config, detectedModels);
-          audio.reset(config.sound);
-          drawAt(currentT);
-        } else if (msg.type === 'periodic-splash:models' && msg.models) {
-          detectedModels = msg.models;
-          plan = Engine.buildScenePlan(config, detectedModels);
-          drawAt(currentT);
-        } else if (msg.type === 'periodic-splash:seek' && Number.isFinite(Number(msg.t))) {
-          if (rafId) cancelAnimationFrame(rafId);
-          hasStatic = true;
-          currentT = Math.max(0, Number(msg.t));
-          drawAt(currentT);
-        } else if (msg.type === 'periodic-splash:replay') {
-          hasStatic = false;
-          replay();
-        }
+        try {
+          if (msg.type === 'periodic-splash:config' && msg.config) {
+            config = Engine.sanitizeConfig(Object.assign({}, config, msg.config));
+            plan = Engine.buildScenePlan(config, detectedModels);
+            audio.reset(config.sound, config.speed);
+            if (config.sound) audio.unlock();
+            drawAt(currentT);
+          } else if (msg.type === 'periodic-splash:models' && msg.models) {
+            detectedModels = msg.models;
+            plan = Engine.buildScenePlan(config, detectedModels);
+            drawAt(currentT);
+          } else if (msg.type === 'periodic-splash:seek' && Number.isFinite(Number(msg.t))) {
+            if (rafId) cancelAnimationFrame(rafId);
+            hasStatic = true;
+            audio.dispose();
+            currentT = Math.max(0, Number(msg.t));
+            drawAt(currentT);
+          } else if (msg.type === 'periodic-splash:replay') {
+            hasStatic = false;
+            replay();
+          }
+        } catch (err) { failOpen(err); }
       });
 
-      resize();
-      if (hasStatic) {
-        drawAt(currentT);
-        document.documentElement.dataset.ready = '1';
-      } else {
-        if (isSplash && config.sound) audio.unlock();
-        rafId = requestAnimationFrame(tick);
-      }
+      window.addEventListener('pagehide', function () { audio.dispose(); });
+      try {
+        resize();
+        if (hasStatic) {
+          drawAt(currentT);
+          document.documentElement.dataset.ready = '1';
+        } else {
+          if (isSplash && config.sound) audio.unlock();
+          rafId = requestAnimationFrame(tick);
+        }
+      } catch (err) { failOpen(err); }
     }());
   </script>
 </body>

@@ -1,6 +1,6 @@
 # Antigravity Periodic Splash
 
-克制、精密、60fps 横屏 16:9 的 **Google Antigravity** 原生启动动画插件（`v1.3.0`）。采用与 **`Antigravity Welcome Splash`** 完全一致的 **100% 无侵入式预启动包装器** 架构（零修改 `Antigravity.exe`、零 CDP 注入、零常驻后台 Sidecar）：双击桌面图标时**纯无边框动画先于主窗口瞬间铺开**，后台静默拉起 `Antigravity.exe`，播完（或按 `Esc` 秒退）无缝露出已加载好的主界面。
+克制、精密、以 60fps 为目标的横屏 16:9 **Google Antigravity** 原生启动动画插件（`v1.4.0`）。采用非侵入式预启动包装器架构（不修改 `Antigravity.exe`、不向应用注入 CDP、无常驻 Sidecar 守护进程）：双击桌面图标时**纯无边框动画先于主窗口铺开**，后台拉起 `Antigravity.exe`，播完（或按 `Esc` 跳过）露出主界面。
 
 ## 快速安装与启用
 
@@ -29,12 +29,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-agy-plugin.ps1 -Wi
 
 ## 启动规则与体验保证
 
-- **100% 无侵入式预启动（零封号风险、零后台常驻）**：无 Sidecar 守护进程，不改动 `Antigravity.exe` 或安装目录任何文件，仅备份并更新桌面与开始菜单快捷方式指向 `launch-antigravity.vbs`（保留原始 `--remote-debugging-port=0` 参数），随时可用 `restore-shortcut.ps1` 一键还原。
+- **可还原的快捷方式预启动**：不改动 `Antigravity.exe` 或安装目录任何文件；备份并更新找到的桌面/开始菜单 Antigravity 快捷方式指向 `launch-antigravity.vbs`，随时可用 `restore-shortcut.ps1` 还原原始目标与完整参数。启动器仍会给主应用附加 `--remote-debugging-port=0`；它不常驻，但这是本机调试接口，是否保留取决于你对 Antigravity 的信任与使用场景。
 - **不会“先开主界面再弹第二个窗口”**：`t = 0.0s` 先置顶启动动画，延迟 `900ms` 在动画背后静默拉起 `Antigravity.exe`，播放完毕立即关闭动画并聚焦主窗口。
 - **100% 纯无边框无标题栏（与 `Antigravity Welcome Splash` 一致）**：启动画布采用 Chromium `--start-fullscreen` 置顶展示，彻底消除新版 Chromium `--app=` 自绘标题栏与窗口边框；同时 `Antigravity.exe` 本体仍保持你原本的窗口状态（仅在显式传入 `-TrueFullscreen` 时才会按 `F11`）。
-- **画面自适应任意屏幕比例**：`index.html` 基于 `ResizeObserver` 按逻辑 `1440×810` 等比缩放，在任意分辨率与显示缩放下元素格保持方正、官方标志不变形不裁切。
-- **按 `Esc` 一键秒退（双保险）**：右上角提供克制的 `ESC 退出` 胶囊按钮，捕获阶段监听 `Esc` / `Space` / `Enter` 与点击并触发 `window.close()`；同时在 Win32 层使用 `AttachThreadInput` + `GetAsyncKeyState(VK_ESCAPE)` 兜底，确保随时秒退。
-- **自动识别官方 Google Gemini 元素模型（零延迟缓存）**：默认联合读取本机 `agy models` CLI 与官方公开模型目录（`antigravity.google/docs/models.md` 与 `/api/releases.json`），精确映射到全部 118 个 IUPAC 元素并写入 `detected-models.js`；启动瞬间秒读缓存（零网络阻塞），缓存过期后才在后台静默刷新；刚发现的新模型（如企业版 `18 Ar · Gemini Argon`）会叠加克制的扩散细环与四角星微闪标记，无多余文字。
+- **屏幕与性能自适应**：`index.html` 基于 `ResizeObserver` 按逻辑 `1440×810` 等比缩放，优先跟随 Antigravity 保存窗口所在显示器；后备画布设 600 万像素预算，超高分辨率自动降低内部 DPR，兼顾 60fps 目标与内存峰值。极慢设备仍可能掉帧，60fps 是目标而非所有硬件的绝对保证。
+- **按 `Esc` 一键秒退（双保险）**：右上角提供克制的 `ESC 退出` 胶囊按钮，捕获阶段监听 `Esc` / `Space` / `Enter` 与点击并触发 `window.close()`；同时在 Win32 层使用 `AttachThreadInput` + `GetAsyncKeyState(VK_ESCAPE)` 兜底。浏览器内绘制异常会立即标记完成并解除遮罩，不等待 PowerShell 硬超时。
+- **自动识别官方 Google Gemini 元素模型（零启动网络阻塞）**：默认联合读取本机 `agy models` CLI 与官方公开目录（`antigravity.google/docs/models.md` 与 `/api/releases.json`），映射到 IUPAC 元素表并写入 schema 校验的本地缓存；启动秒读缓存，仅过期时在后台刷新。`account` 只查本机 CLI；`manual` 不联网。缓存写入/确认具备跨进程锁、往返校验和离线保留，部分来源失败不会删除已发现模型。
+- **新模型高亮有时效**：`newModelHighlightDays` 在渲染时按 `firstSeenByZ` 判断，默认 7 天；确认后持久生效。星形高亮最多同时展示 **24** 个模型（4 个尖角 + 12 个对称锚点 + 远点采样的唯一轮廓槽位），超出部分在 Studio 明确提示并忽略。
 
 ## 阶段编排（`0.00–9.60s`）
 
@@ -55,13 +56,13 @@ window.ANTIGRAVITY_PERIODIC_SPLASH_CONFIG = {
   speed: 1,               // 播放倍速 (0.5 .. 2.0)
   allowSkip: true,        // 点击画面、右上角 ESC 退出按钮，或按 Esc / Space / Enter 立即跳过
   logoFinish: 'official', // 'official'（官方四色）| 'gemini'（蓝紫暖粉渐变）
-  holdDuration: 0.15,     // 9.60s 结尾后停留时长（秒）
+  holdDuration: 0.15,     // 9.60s 后的终帧定格时长（秒）；渲染时间钳制在终帧，不再空等黑屏
   autoDetectModels: true, // 自动识别官方 Gemini 元素模型（启动秒读缓存，后台静默更新）
   modelScope: 'all',      // 'all'（官方全量，含 docs/releases）| 'account'（仅本机 agy models）| 'manual'（手动指定）
   modelSyncIntervalHours: 6, // 后台自动刷新冷却时间（小时）
   highlightNewModels: true,  // 给刚发现的新模型添加克制的扩散细环与四角星微闪
   newModelHighlightDays: 7,  // 新模型标记持续天数
-  customModelZ: []        // manual 模式下的原子序数列表（例如 [1, 2, 6, 10, 18]）
+  customModelZ: []        // manual 模式下的原子序数列表（最多24个，例如 [1, 2, 6, 10, 18]）
 };
 ```
 
@@ -70,6 +71,8 @@ window.ANTIGRAVITY_PERIODIC_SPLASH_CONFIG = {
 ```powershell
 node .\studio-server.mjs
 ```
+
+> Studio 仅监听 `127.0.0.1`。API 要求 `X-Splash-Studio: 1` 自定义头、允许的回环 `Host`/`Origin`；配置写入只接受 `application/json`，静态服务只提供白名单 UI 文件。普通跨站页面无法直接改配置或读取备份。请勿将端口反向代理到外部网络。
 
 ## 常用命令
 
@@ -92,11 +95,14 @@ node .\model-sync.mjs --force
 # 运行自动化断言与无头浏览器关键帧 QA
 node .\test\verify-splash.mjs
 
+# 模型缓存往返、并发确认、终帧定格、24 模型槽位、Studio 来源校验回归
+node .\test\verify-hardening.mjs
+
 # 官方插件规范校验
 agy plugin validate . --strict
 ```
 
-> **环境要求**：Windows 系统需安装 Chromium 系浏览器（Google Chrome / Microsoft Edge）用于无边框 60fps Canvas 渲染。
+> **环境要求**：Windows 10/11、Windows PowerShell 5.1、Chrome 或 Edge（无边框 Canvas 渲染）。自动模型检测与 Studio 另需 Node.js 18+（推荐 20+）；缺少 Node 时启动动画仍可使用，缓存仅保持已有内容。
 
 ## 目录结构
 
@@ -117,6 +123,8 @@ antigravity-periodic-splash/
 ├── install-shortcut.ps1             # 备份并启用桌面/开始菜单预启动快捷方式
 ├── restore-shortcut.ps1             # 一键还原原始桌面/开始菜单快捷方式
 ├── test/verify-splash.mjs           # 确定性断言与无头 Chrome 截图 QA
+├── test/verify-hardening.mjs        # 缓存/并发/定格/槽位/Studio 安全回归
+├── CHANGELOG.md
 ├── .gitignore
 ├── LICENSE
 └── README.md

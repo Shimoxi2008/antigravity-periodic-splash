@@ -2,13 +2,18 @@ $ErrorActionPreference = 'Stop'
 
 $SplashDir  = Split-Path -Parent $MyInvocation.MyCommand.Path
 $BackupPath = Join-Path $SplashDir 'backup-shortcuts.json'
-$AgyExe     = "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe"
+$AgyExe     = Join-Path $env:LOCALAPPDATA 'Programs\antigravity\Antigravity.exe'
 
 $wsh = New-Object -ComObject WScript.Shell
 
 if (Test-Path -LiteralPath $BackupPath) {
   $entries = Get-Content -LiteralPath $BackupPath -Raw -Encoding UTF8 | ConvertFrom-Json
-  if ($entries -isnot [System.Array]) { $entries = @($entries) }
+  $entries = @($entries | Where-Object { $_ -and $_.Path })
+  if ($entries.Count -eq 0) {
+    Remove-Item -LiteralPath $BackupPath -Force -ErrorAction SilentlyContinue
+    & $MyInvocation.MyCommand.Path
+    exit $LASTEXITCODE
+  }
   foreach ($e in $entries) {
     $sc = $wsh.CreateShortcut($e.Path)
     $sc.TargetPath       = if ($e.TargetPath -and ($e.TargetPath -notmatch 'wscript\.exe$')) { $e.TargetPath } else { $AgyExe }
@@ -20,10 +25,11 @@ if (Test-Path -LiteralPath $BackupPath) {
     Write-Output "Restored: $($e.Path) -> $($sc.TargetPath)"
   }
 } else {
-  foreach ($lnk in @(
-    "$env:USERPROFILE\Desktop\Antigravity.lnk",
-    "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Antigravity.lnk"
-  )) {
+  $desktopDir = if ($env:ANTIGRAVITY_SPLASH_TEST_DESKTOP_DIR) { $env:ANTIGRAVITY_SPLASH_TEST_DESKTOP_DIR } else { [Environment]::GetFolderPath('DesktopDirectory') }
+  if (-not $desktopDir) { $desktopDir = Join-Path $env:USERPROFILE 'Desktop' }
+  $programsDir = if ($env:ANTIGRAVITY_SPLASH_TEST_PROGRAMS_DIR) { $env:ANTIGRAVITY_SPLASH_TEST_PROGRAMS_DIR } else { [Environment]::GetFolderPath('Programs') }
+  if (-not $programsDir) { $programsDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs' }
+  foreach ($lnk in @((Join-Path $desktopDir 'Antigravity.lnk'), (Join-Path $programsDir 'Antigravity.lnk'))) {
     if (Test-Path -LiteralPath $lnk) {
       $sc = $wsh.CreateShortcut($lnk)
       $sc.TargetPath       = $AgyExe

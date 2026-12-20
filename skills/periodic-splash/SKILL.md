@@ -9,12 +9,12 @@ This skill belongs to the `antigravity-periodic-splash` Antigravity plugin. All 
 
 ## Safety & Architecture Guarantees
 
-- **100% Non-invasive pre-launch (matching `antigravity-welcome-splash`)**: Zero modification of `Antigravity.exe`, zero CDP injection, zero background sidecar daemon. Desktop integration works strictly by backing up and updating Windows Desktop / Start Menu shortcuts to invoke `launch-antigravity.vbs`.
+- **Reversible pre-launch wrapper**: Does not modify `Antigravity.exe` or inject into its pages; no resident sidecar daemon. It backs up and updates discovered Antigravity desktop/start-menu shortcuts to invoke `launch-antigravity.vbs`. The real app is launched with a random local `--remote-debugging-port=0`; no repository code attaches to it.
 - **Splash opens first, 100% frameless (zero titlebar / borders)**: At `t = 0.0s`, the splash launches via Chromium `--start-fullscreen` pinned `HWND_TOPMOST` (eliminating Chromium Views' custom `--app=` titlebar and borders, matching `antigravity-welcome-splash`), without calling `SW_HIDE` or resizing it out of fullscreen. `900ms` later, real `Antigravity.exe --remote-debugging-port=0` launches silently behind it and is revealed cleanly in the user's saved window state when the animation ends.
-- **Host-adaptive rendering (no forced app F11)**: `index.html` scales the `1440×810` logical stage isotropically via `ResizeObserver` across any display ratio with zero clipping. The real Antigravity window keeps its saved maximized/restored state (F11 is only sent when `-TrueFullscreen` is explicitly passed).
+- **Host-adaptive rendering (no forced app F11 by default)**: `index.html` scales the `1440×810` logical stage isotropically via `ResizeObserver`, targets the saved window's monitor, and caps backing storage with a 6MP budget. F11 is only sent when `-TrueFullscreen` is explicitly passed and Antigravity is verified foreground; render failures fail open immediately.
 - **Instant `Esc` exit**: Supports `Esc` / `Space` / `Enter` / click / top-right `ESC 退出` pill (with Win32 `GetAsyncKeyState(VK_ESCAPE)` fallback so `Esc` always exits immediately).
 - **Deterministic & restrained**: Zero `Math.random()`, exact 118 IUPAC elements, muted by default (`sound: false`).
-- **Auto-detects official Google Gemini element models (zero startup latency)**: Defaults to `modelScope: 'all'` (merging local `agy models` CLI with `https://antigravity.google/docs/models.md` and `https://antigravity.google/api/releases.json` into `detected-models.js`). Startup reads the local cache instantaneously and spawns `node model-sync.mjs --if-stale --quiet` detached only when stale. Newly discovered models receive a restrained hairline ignition ring and corner 4-pointed micro-sparkle (no extra text).
+- **Auto-detects official Google Gemini element models (no startup network wait)**: Defaults to `modelScope: 'all'` (local `agy models` CLI + official docs/releases). The cache is schema-checked, round-trip tested, lock-protected and retained across partial/offline failures. `account` is CLI-only, `manual` does not sync. New-model highlight honors `newModelHighlightDays`; active visual cap is 24 models.
 
 ## Workflows
 
@@ -24,7 +24,7 @@ This skill belongs to the `antigravity-periodic-splash` Antigravity plugin. All 
 powershell -NoProfile -ExecutionPolicy Bypass -File "<PLUGIN_ROOT>\install-shortcut.ps1"
 ```
 
-- Automatically backs up the real `Antigravity.exe --remote-debugging-port=0` target to `backup-shortcuts.json` (even if another splash wrapper was previously active) before updating Desktop and Start Menu shortcuts.
+- Uses Known Folder locations and backs up the real shortcut target/arguments/icon/description into `backup-shortcuts.json` (even if another splash wrapper was active). Exits non-zero when no target shortcut exists; later discovered shortcuts are merged into the backup.
 - Remind the user that if Antigravity was previously pinned to the Windows taskbar, they should unpin the old taskbar icon and re-pin the updated Desktop shortcut.
 
 ### 2. Preview Only (Without Launching Antigravity)

@@ -22,8 +22,94 @@ const BASELINE_Z = [1, 2, 6, 10];
 const BASELINE_STAMP = '2026-01-01T00:00:00.000Z';
 const CACHE_FILE = 'detected-models.js';
 const CONFIG_FILE = 'splash-config.js';
+const LOCK_FILE = '.detected-models.lock';
 const MS_PER_HOUR = 3600 * 1000;
 const MS_PER_DAY = 86400 * 1000;
+let tempSequence = 0;
+
+function sleepSync(ms) {
+  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
+  catch { /* best effort on runtimes without SharedArrayBuffer */ }
+}
+
+// Extract one balanced object literal without assuming anything about nested braces.
+// This works for both the compact JS cache wrapper and pretty-printed JSON.
+export function extractAssignedObject(source, globalName) {
+  if (typeof source !== 'string') return null;
+  const escapedName = globalName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp('(?:window|globalThis)\\.' + escapedName + '\\s*=\\s*').exec(source);
+  if (!match) return null;
+  let i = match.index + match[0].length;
+  while (i < source.length && /\s/.test(source[i])) i++;
+  if (source[i] !== '{') return null;
+  const start = i;
+  let depth = 0, quote = null, escaped = false;
+  for (; i < source.length; i++) {
+    const ch = source[i];
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) return source.slice(start, i + 1);
+      if (depth < 0) return null;
+    }
+  }
+  return null;
+}
+
+export function atomicWriteText(file, content) {
+  const tmp = `${file}.${process.pid}.${Date.now()}.${++tempSequence}.tmp`;
+  let fd;
+  try {
+    fd = fs.openSync(tmp, 'w');
+    fs.writeFileSync(fd, content, 'utf8');
+    try { fs.fsyncSync(fd); } catch { /* best effort */ }
+    fs.closeSync(fd);
+    fd = undefined;
+    for (let attempt = 0; ; attempt++) {
+      try { fs.renameSync(tmp, file); break; }
+      catch (err) {
+        if (!err || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code) || attempt >= 4) throw err;
+        sleepSync(25 * (attempt + 1));
+      }
+    }
+  } finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch {} }
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+  }
+}
+
+function withCacheLock(rootDir, operation) {
+  const lockPath = path.join(rootDir, LOCK_FILE);
+  const deadline = Date.now() + 4000;
+  let fd;
+  for (;;) {
+    try {
+      fd = fs.openSync(lockPath, 'wx');
+      try { fs.writeFileSync(fd, String(process.pid), 'utf8'); } catch {}
+      break;
+    } catch (err) {
+      if (!err || err.code !== 'EEXIST') throw err;
+      try {
+        const stat = fs.statSync(lockPath);
+        if (Date.now() - stat.mtimeMs > 30000) { fs.unlinkSync(lockPath); continue; }
+      } catch (statErr) { if (statErr && statErr.code === 'ENOENT') continue; }
+      if (Date.now() >= deadline) throw new Error('Timed out waiting for the model cache lock');
+      sleepSync(20);
+    }
+  }
+  try { return operation(); }
+  finally {
+    try { if (fd !== undefined) fs.closeSync(fd); } catch {}
+    try { fs.unlinkSync(lockPath); } catch {}
+  }
+}
 
 function uniqueSortedZ(list) {
   const set = new Set();
@@ -187,6 +273,17 @@ export function mergeModelCatalog({
   const cleanCli = uniqueSortedZ(cliZ);
   const cleanDocs = uniqueSortedZ(docsZ);
   const cleanReleases = uniqueSortedZ(releasesZ);
+  const status = sources || {
+    cli: { ok: cleanCli.length > 0, count: cleanCli.length },
+    docs: { ok: cleanDocs.length > 0, count: cleanDocs.length },
+    releases: { ok: cleanReleases.length > 0, count: cleanReleases.length }
+  };
+  const effectiveSources = {
+    cli: { ok: status.cli?.ok === true, count: cleanCli.length },
+    docs: { ok: status.docs?.ok === true, count: cleanDocs.length },
+    releases: { ok: status.releases?.ok === true, count: cleanReleases.length }
+  };
+  const failedSources = new Set(Object.keys(effectiveSources).filter((key) => !effectiveSources[key].ok));
 
   const prevKnown = (prevCache && Array.isArray(prevCache.knownZ) && prevCache.knownZ.length > 0)
     ? uniqueSortedZ(prevCache.knownZ)
@@ -206,8 +303,29 @@ export function mergeModelCatalog({
     if (!firstSeenByZ[String(z)]) firstSeenByZ[String(z)] = BASELINE_STAMP;
   }
 
-  const unionSet = new Set([...cleanCli, ...cleanDocs, ...cleanReleases]);
-  const allZ = unionSet.size > 0 ? Array.from(unionSet).sort((a, b) => a - b) : BASELINE_Z.slice();
+  // Previous entries whose contributing sources failed are retained until a
+  // successful refresh can speak for those sources again. Baseline entries are permanent.
+  const prevModels = Array.isArray(prevCache && prevCache.allModels)
+    ? prevCache.allModels
+    : (Array.isArray(prevCache && prevCache.models) ? prevCache.models : []);
+  const prevSourceByZ = {};
+  for (const item of prevModels) {
+    if (item && Number.isInteger(Number(item.z)) && typeof item.source === 'string') {
+      prevSourceByZ[Number(item.z)] = item.source;
+    }
+  }
+  const unionSet = new Set([...BASELINE_Z, ...cleanCli, ...cleanDocs, ...cleanReleases]);
+  const previousZ = uniqueSortedZ(
+    prevCache && Array.isArray(prevCache.allZ) && prevCache.allZ.length > 0
+      ? prevCache.allZ
+      : prevModels.map((item) => item && item.z)
+  );
+  for (const z of previousZ) {
+    const tags = String(prevSourceByZ[z] || '').split('+').filter(Boolean);
+    const keepForFailedSource = tags.length === 0 || tags.includes('baseline') || tags.some((tag) => failedSources.has(tag));
+    if (keepForFailedSource) unionSet.add(z);
+  }
+  const allZ = Array.from(unionSet).sort((a, b) => a - b);
   const accountZ = cleanCli.length > 0 ? cleanCli : BASELINE_Z.slice();
 
   const sourceByZ = {};
@@ -219,7 +337,7 @@ export function mergeModelCatalog({
     if (cliSet.has(z)) tags.push('cli');
     if (docsSet.has(z)) tags.push('docs');
     if (relSet.has(z)) tags.push('releases');
-    sourceByZ[z] = tags.length > 0 ? tags.join('+') : 'baseline';
+    sourceByZ[z] = tags.length > 0 ? tags.join('+') : (prevSourceByZ[z] || 'baseline');
   }
 
   for (const z of allZ) {
@@ -264,11 +382,7 @@ export function mergeModelCatalog({
     schemaVersion: 1,
     updatedAt: cleanNowIso,
     scope: safeScope,
-    sources: sources || {
-      cli: { ok: cleanCli.length > 0, count: cleanCli.length },
-      docs: { ok: cleanDocs.length > 0, count: cleanDocs.length },
-      releases: { ok: cleanReleases.length > 0, count: cleanReleases.length }
-    },
+    sources: effectiveSources,
     knownZ,
     acknowledgedZ,
     firstSeenByZ,
@@ -285,25 +399,30 @@ function readSplashConfig(rootDir) {
   const cfgPath = path.join(rootDir, CONFIG_FILE);
   try {
     const raw = fs.readFileSync(cfgPath, 'utf8');
-    const m = raw.match(/window\.ANTIGRAVITY_PERIODIC_SPLASH_CONFIG\s*=\s*(\{[\s\S]*?\})\s*;?/);
-    if (!m) return {};
-    return Function('"use strict"; return (' + m[1] + ')')() || {};
+    const literal = extractAssignedObject(raw, 'ANTIGRAVITY_PERIODIC_SPLASH_CONFIG');
+    if (!literal) return {};
+    return Function('"use strict"; return (' + literal + ')')() || {};
   } catch {
     return {};
   }
 }
 
-export function readCachedModels(rootDir = __dirname) {
+export function readCachedModelsResult(rootDir = __dirname) {
   const cachePath = path.join(rootDir, CACHE_FILE);
   try {
     const raw = fs.readFileSync(cachePath, 'utf8');
-    const m = raw.match(/window\.ANTIGRAVITY_PERIODIC_SPLASH_MODELS\s*=\s*(\{[\s\S]*?\})\s*;?/);
-    if (!m) return buildBaselineCache('all');
-    const parsed = JSON.parse(m[1]);
-    return parsed && typeof parsed === 'object' ? parsed : buildBaselineCache('all');
-  } catch {
-    return buildBaselineCache('all');
+    const literal = extractAssignedObject(raw, 'ANTIGRAVITY_PERIODIC_SPLASH_MODELS');
+    if (!literal) throw new Error('model cache assignment not found');
+    const parsed = JSON.parse(literal);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('model cache is not an object');
+    return { cache: parsed, valid: true, error: null };
+  } catch (err) {
+    return { cache: buildBaselineCache('all'), valid: false, error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+export function readCachedModels(rootDir = __dirname) {
+  return readCachedModelsResult(rootDir).cache;
 }
 
 export function writeCachedModels(rootDir, payload) {
@@ -313,27 +432,27 @@ export function writeCachedModels(rootDir, payload) {
     'window.ANTIGRAVITY_PERIODIC_SPLASH_MODELS = ' + JSON.stringify(payload, null, 2) + ';',
     ''
   ].join('\n');
-  const tmpPath = `${cachePath}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpPath, content, 'utf8');
-  fs.renameSync(tmpPath, cachePath);
+  atomicWriteText(cachePath, content);
   return payload;
 }
 
 export function acknowledgeNewModels(rootDir = __dirname) {
-  const prev = readCachedModels(rootDir);
-  const ackSet = new Set(Array.isArray(prev.acknowledgedZ) ? uniqueSortedZ(prev.acknowledgedZ) : []);
-  for (const z of uniqueSortedZ(prev.newZ || [])) ackSet.add(z);
-  const acknowledgedZ = Array.from(ackSet).sort((a, b) => a - b);
-  const clearFlags = (list) => Array.isArray(list) ? list.map((m) => ({ ...m, isNew: false })) : [];
-  const next = {
-    ...prev,
-    acknowledgedZ,
-    newZ: [],
-    allModels: clearFlags(prev.allModels),
-    accountModels: clearFlags(prev.accountModels),
-    models: clearFlags(prev.models)
-  };
-  return writeCachedModels(rootDir, next);
+  return withCacheLock(rootDir, () => {
+    const prev = readCachedModels(rootDir);
+    const ackSet = new Set(Array.isArray(prev.acknowledgedZ) ? uniqueSortedZ(prev.acknowledgedZ) : []);
+    for (const z of uniqueSortedZ(prev.newZ || [])) ackSet.add(z);
+    const acknowledgedZ = Array.from(ackSet).sort((a, b) => a - b);
+    const clearFlags = (list) => Array.isArray(list) ? list.map((m) => ({ ...m, isNew: false })) : [];
+    const next = {
+      ...prev,
+      acknowledgedZ,
+      newZ: [],
+      allModels: clearFlags(prev.allModels),
+      accountModels: clearFlags(prev.accountModels),
+      models: clearFlags(prev.models)
+    };
+    return writeCachedModels(rootDir, next);
+  });
 }
 
 async function fetchWithTimeout(url, timeoutMs = 5000) {
@@ -342,7 +461,7 @@ async function fetchWithTimeout(url, timeoutMs = 5000) {
   try {
     const res = await fetch(url, {
       signal: controller.signal,
-      headers: { 'User-Agent': 'antigravity-periodic-splash/1.3.0' }
+      headers: { 'User-Agent': 'antigravity-periodic-splash/1.4.0' }
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.text();
@@ -368,16 +487,18 @@ function execFileAsync(bin, args, timeoutMs) {
 export async function queryAgyModelsCli(timeoutMs = 12000) {
   const candidates = process.platform === 'win32' ? ['agy.exe', 'agy'] : ['agy'];
   let lastErr = null;
+  let anyExecuted = false;
   for (const bin of candidates) {
     try {
       const stdout = await execFileAsync(bin, ['models'], timeoutMs);
+      anyExecuted = true;
       const zList = extractGeminiElementsFromCli(stdout);
       if (zList.length > 0) return zList;
     } catch (err) {
       lastErr = err;
     }
   }
-  if (lastErr) throw lastErr;
+  if (!anyExecuted && lastErr) throw lastErr;
   return [];
 }
 
@@ -391,9 +512,8 @@ export async function syncModels({
   newModelHighlightDays
 } = {}) {
   const cfg = readSplashConfig(rootDir);
-  const resolvedScope = (scope === 'account' || scope === 'all')
-    ? scope
-    : (cfg.modelScope === 'account' ? 'account' : 'all');
+  const requestedScope = scope || cfg.modelScope;
+  const resolvedScope = requestedScope === 'account' ? 'account' : (requestedScope === 'manual' ? 'manual' : 'all');
   const resolvedInterval = Number.isFinite(Number(intervalHours))
     ? Math.max(0, Number(intervalHours))
     : (Number.isFinite(Number(cfg.modelSyncIntervalHours)) ? Math.max(0, Number(cfg.modelSyncIntervalHours)) : 6);
@@ -407,6 +527,8 @@ export async function syncModels({
     return acknowledgeNewModels(rootDir);
   }
 
+  if (resolvedScope === 'manual' || (!force && cfg.autoDetectModels === false)) return prev;
+
   if (ifStale && !force && prev.updatedAt) {
     const lastMs = Date.parse(prev.updatedAt);
     if (Number.isFinite(lastMs) && resolvedInterval > 0 && (Date.now() - lastMs) < resolvedInterval * MS_PER_HOUR) {
@@ -414,37 +536,45 @@ export async function syncModels({
     }
   }
 
-  const [cliRes, docsRes, relRes] = await Promise.allSettled([
-    queryAgyModelsCli(12000),
-    fetchWithTimeout(MODELS_DOC_URL, 5000).then(extractGeminiElementsFromDocs),
-    fetchWithTimeout(RELEASES_API_URL, 5000).then((txt) => extractGeminiElementsFromReleases(JSON.parse(txt)))
-  ]);
+  const syncStartedAtMs = Date.now();
+  const tasks = resolvedScope === 'account'
+    ? [queryAgyModelsCli(12000), Promise.resolve([]), Promise.resolve([])]
+    : [
+        queryAgyModelsCli(12000),
+        fetchWithTimeout(MODELS_DOC_URL, 5000).then(extractGeminiElementsFromDocs),
+        fetchWithTimeout(RELEASES_API_URL, 5000).then((txt) => extractGeminiElementsFromReleases(JSON.parse(txt)))
+      ];
+  const [cliRes, docsRes, relRes] = await Promise.allSettled(tasks);
 
   const cliZ = cliRes.status === 'fulfilled' ? cliRes.value : [];
   const docsZ = docsRes.status === 'fulfilled' ? docsRes.value : [];
   const releasesZ = relRes.status === 'fulfilled' ? relRes.value : [];
   const anyOk = (cliZ.length + docsZ.length + releasesZ.length) > 0;
 
-  if (!anyOk && prev.updatedAt) {
-    return prev;
-  }
+  if (!anyOk) return prev;
 
-  const merged = mergeModelCatalog({
-    prevCache: prev,
-    cliZ,
-    docsZ,
-    releasesZ,
-    sources: {
-      cli: { ok: cliRes.status === 'fulfilled', count: cliZ.length },
-      docs: { ok: docsRes.status === 'fulfilled', count: docsZ.length },
-      releases: { ok: relRes.status === 'fulfilled', count: releasesZ.length }
-    },
-    scope: resolvedScope,
-    newModelHighlightDays: resolvedDays,
-    ackNew
+  return withCacheLock(rootDir, () => {
+    // Re-read under the lock. An acknowledgement or a newer sync may have
+    // completed while this process was waiting for the network/CLI.
+    const latest = readCachedModels(rootDir);
+    const latestMs = Date.parse(latest.updatedAt || '');
+    if (Number.isFinite(latestMs) && latest.updatedAt !== prev.updatedAt && latestMs >= syncStartedAtMs - 1) return latest;
+    const merged = mergeModelCatalog({
+      prevCache: latest,
+      cliZ,
+      docsZ,
+      releasesZ,
+      sources: {
+        cli: { ok: cliRes.status === 'fulfilled' && cliZ.length > 0, count: cliZ.length },
+        docs: { ok: docsRes.status === 'fulfilled' && docsZ.length > 0, count: docsZ.length },
+        releases: { ok: relRes.status === 'fulfilled' && releasesZ.length > 0, count: releasesZ.length }
+      },
+      scope: resolvedScope,
+      newModelHighlightDays: resolvedDays,
+      ackNew
+    });
+    return writeCachedModels(rootDir, merged);
   });
-
-  return writeCachedModels(rootDir, merged);
 }
 
 function parseCliArgs(argv) {

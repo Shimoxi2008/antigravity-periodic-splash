@@ -149,7 +149,7 @@
       </label>
       <label for="rng-speed"><span>播放倍速</span><span id="lbl-speed">1.00×</span></label>
       <input id="rng-speed" type="range" min="0.5" max="2.0" step="0.05" value="1" />
-      <label for="rng-hold"><span>定格停留时长</span><span id="lbl-hold">0.15 s</span></label>
+      <label for="rng-hold"><span>终帧定格停留时长</span><span id="lbl-hold">0.15 s</span></label>
       <input id="rng-hold" type="range" min="0" max="2.0" step="0.05" value="0.15" />
     </div>
 
@@ -175,7 +175,7 @@
       </label>
       <div id="manual-row" style="display:none; flex-direction:column; gap:6px;">
         <input id="inp-manual-models" class="text-input" type="text" placeholder="例如：H, He, C, Ne, Ar 或 1,2,6,10,18" />
-        <div class="hint">支持元素符号、英文名或原子序数（1–118），逗号分隔。</div>
+        <div class="hint">支持元素符号、英文名或原子序数（1–118），逗号分隔；星形高亮最多同时展示 24 个模型，超出部分会忽略。</div>
       </div>
       <div class="model-pills" id="model-pills"></div>
       <div class="hint" id="model-sync-meta">正在读取缓存…</div>
@@ -294,7 +294,7 @@
           }
           if (z >= 1 && !seen[z]) { seen[z] = true; out.push(z); }
         });
-        return out;
+        return out.slice(0, 24);
       }
 
       function formatZList(list) {
@@ -360,7 +360,8 @@
 
       function postToFrame(msg) {
         if (frame.contentWindow) {
-          frame.contentWindow.postMessage(msg, '*');
+          var targetOrigin = window.location.origin === 'null' ? '*' : window.location.origin;
+          frame.contentWindow.postMessage(msg, targetOrigin);
         }
       }
 
@@ -370,7 +371,7 @@
 
       frame.src = './index.html?mode=preview';
 
-      fetch('/api/config').then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+      fetch('/api/config', { headers: { 'X-Splash-Studio': '1' } }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
         if (d && d.ok && d.config) {
           state = Object.assign({}, DEFAULTS, d.config);
           syncControls();
@@ -378,7 +379,7 @@
         }
       }).catch(function () {});
 
-      fetch('/api/models').then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+      fetch('/api/models', { headers: { 'X-Splash-Studio': '1' } }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
         if (d && d.ok && d.models) {
           detectedModels = d.models;
           renderModelPills();
@@ -414,7 +415,7 @@
       });
       document.getElementById('btn-sync-models').addEventListener('click', function () {
         modelSyncMeta.textContent = '正在检测官方文档与 agy models…';
-        fetch('/api/models/sync', { method: 'POST' })
+        fetch('/api/models/sync', { method: 'POST', headers: { 'X-Splash-Studio': '1' } })
           .then(function (r) { return r.json(); })
           .then(function (d) {
             if (d && d.ok && d.models) {
@@ -431,7 +432,7 @@
           });
       });
       document.getElementById('btn-ack-new').addEventListener('click', function () {
-        fetch('/api/models/ack-new', { method: 'POST' })
+        fetch('/api/models/ack-new', { method: 'POST', headers: { 'X-Splash-Studio': '1' } })
           .then(function (r) { return r.json(); })
           .then(function (d) {
             if (d && d.ok && d.models) {
@@ -490,7 +491,7 @@
       document.getElementById('btn-save').addEventListener('click', function () {
         fetch('/api/config', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Splash-Studio': '1' },
           body: JSON.stringify(state)
         }).then(function (r) { return r.json(); }).then(function (d) {
           if (d && d.ok) {
@@ -508,7 +509,7 @@
       document.getElementById('btn-reset').addEventListener('click', function () {
         fetch('/api/config', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Splash-Studio': '1' },
           body: JSON.stringify({ action: 'reset' })
         }).then(function (r) { return r.json(); }).then(function (d) {
           if (d && d.ok) {
