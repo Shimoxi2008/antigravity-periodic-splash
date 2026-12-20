@@ -40,7 +40,7 @@ for (const key of Object.keys(manifest)) {
   assert.ok(ALLOWED_PLUGIN_FIELDS.has(key), `Unexpected plugin.json field: ${key}`);
 }
 assert.equal(manifest.name, 'antigravity-periodic-splash');
-assert.equal(manifest.version, '1.4.0');
+assert.equal(manifest.version, '1.4.1');
 assert.equal(manifest.homepage, 'https://github.com/Shimoxi2008/antigravity-periodic-splash');
 assert.equal(manifest.repository, 'https://github.com/Shimoxi2008/antigravity-periodic-splash');
 assert.ok(fs.existsSync(path.join(ROOT, manifest.logo)));

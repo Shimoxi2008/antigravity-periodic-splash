@@ -5,9 +5,14 @@ ps1Path = fso.BuildPath(scriptDir, "launch-antigravity.ps1")
 
 extraArgs = ""
 If WScript.Arguments.Count > 0 Then
-  Dim i
+  Dim i, rawArg, lowerArg
   For i = 0 To WScript.Arguments.Count - 1
-    extraArgs = extraArgs & " """ & Replace(WScript.Arguments(i), """", """""") & """"
+    rawArg = Trim(WScript.Arguments(i))
+    lowerArg = LCase(rawArg)
+    ' Allowlist only safe boolean launcher switches (prevents argument/quote injection)
+    If lowerArg = "-splashonly" Or lowerArg = "-sound" Or lowerArg = "-truefullscreen" Or lowerArg = "-dryrun" Then
+      extraArgs = extraArgs & " " & rawArg
+    End If
   Next
 End If
 

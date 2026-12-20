@@ -6,6 +6,7 @@
  * and atomically writes `detected-models.js` for zero-latency splash startup.
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -18,6 +19,8 @@ const Data = require(path.join(__dirname, 'periodic-data.js'));
 
 const MODELS_DOC_URL = 'https://antigravity.google/docs/models.md';
 const RELEASES_API_URL = 'https://antigravity.google/api/releases.json';
+const ALLOWED_FETCH_ORIGIN = 'https://antigravity.google';
+const MAX_FETCH_BYTES = 2 * 1024 * 1024;
 const BASELINE_Z = [1, 2, 6, 10];
 const BASELINE_STAMP = '2026-01-01T00:00:00.000Z';
 const CACHE_FILE = 'detected-models.js';
@@ -395,13 +398,165 @@ export function mergeModelCatalog({
   };
 }
 
-function readSplashConfig(rootDir) {
+/**
+ * Safely parse a simple JS config object literal (comments, single quotes, unquoted keys,
+ * trailing commas) into a plain object using JSON.parse only. Never executes code.
+ */
+export function parseConfigObjectSafe(raw) {
+  const literal = extractAssignedObject(raw, 'ANTIGRAVITY_PERIODIC_SPLASH_CONFIG');
+  if (!literal) return {};
+  try {
+    const direct = JSON.parse(literal);
+    return (direct && typeof direct === 'object' && !Array.isArray(direct)) ? direct : {};
+  } catch {}
+
+  let jsonLike = '';
+  let i = 0;
+  while (i < literal.length) {
+    const ch = literal[i];
+    const next = i + 1 < literal.length ? literal[i + 1] : '';
+    if (ch === '/' && next === '/') {
+      while (i < literal.length && literal[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i + 1 < literal.length && !(literal[i] === '*' && literal[i + 1] === '/')) i++;
+      i += 2;
+      continue;
+    }
+    if (ch === '"') {
+      jsonLike += ch;
+      i++;
+      while (i < literal.length) {
+        const sc = literal[i];
+        jsonLike += sc;
+        if (sc === '\\' && i + 1 < literal.length) {
+          i++;
+          jsonLike += literal[i];
+        } else if (sc === '"') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      jsonLike += '"';
+      i++;
+      while (i < literal.length) {
+        const sc = literal[i];
+        if (sc === '\\' && i + 1 < literal.length) {
+          const esc = literal[++i];
+          if (esc === "'") jsonLike += "'";
+          else if (esc === '"') jsonLike += '\\"';
+          else jsonLike += '\\' + esc;
+        } else if (sc === '"') {
+          jsonLike += '\\"';
+        } else if (sc === "'") {
+          i++;
+          break;
+        } else {
+          jsonLike += sc;
+        }
+        i++;
+      }
+      jsonLike += '"';
+      continue;
+    }
+    jsonLike += ch;
+    i++;
+  }
+
+  let normalized = '';
+  i = 0;
+  while (i < jsonLike.length) {
+    const ch = jsonLike[i];
+    if (ch === '"') {
+      normalized += ch;
+      i++;
+      while (i < jsonLike.length) {
+        const sc = jsonLike[i];
+        normalized += sc;
+        if (sc === '\\' && i + 1 < jsonLike.length) {
+          i++;
+          normalized += jsonLike[i];
+        } else if (sc === '"') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === '{' || ch === ',') {
+      normalized += ch;
+      i++;
+      while (i < jsonLike.length && /\s/.test(jsonLike[i])) normalized += jsonLike[i++];
+      if (i < jsonLike.length && /[A-Za-z_$]/.test(jsonLike[i])) {
+        let end = i + 1;
+        while (end < jsonLike.length && /[A-Za-z0-9_$]/.test(jsonLike[end])) end++;
+        let colon = end;
+        while (colon < jsonLike.length && /\s/.test(jsonLike[colon])) colon++;
+        if (jsonLike[colon] === ':') {
+          normalized += '"' + jsonLike.slice(i, end) + '"';
+          i = end;
+          continue;
+        }
+      }
+      continue;
+    }
+    normalized += ch;
+    i++;
+  }
+
+  let finalText = '';
+  i = 0;
+  while (i < normalized.length) {
+    const ch = normalized[i];
+    if (ch === '"') {
+      finalText += ch;
+      i++;
+      while (i < normalized.length) {
+        const sc = normalized[i];
+        finalText += sc;
+        if (sc === '\\' && i + 1 < normalized.length) {
+          i++;
+          finalText += normalized[i];
+        } else if (sc === '"') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === ',') {
+      let look = i + 1;
+      while (look < normalized.length && /\s/.test(normalized[look])) look++;
+      if (normalized[look] === '}' || normalized[look] === ']') {
+        i++;
+        continue;
+      }
+    }
+    finalText += ch;
+    i++;
+  }
+
+  try {
+    const parsed = JSON.parse(finalText);
+    return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function readSplashConfig(rootDir = __dirname) {
   const cfgPath = path.join(rootDir, CONFIG_FILE);
   try {
     const raw = fs.readFileSync(cfgPath, 'utf8');
-    const literal = extractAssignedObject(raw, 'ANTIGRAVITY_PERIODIC_SPLASH_CONFIG');
-    if (!literal) return {};
-    return Function('"use strict"; return (' + literal + ')')() || {};
+    return parseConfigObjectSafe(raw);
   } catch {
     return {};
   }
@@ -455,19 +610,96 @@ export function acknowledgeNewModels(rootDir = __dirname) {
   });
 }
 
-async function fetchWithTimeout(url, timeoutMs = 5000) {
+async function fetchWithTimeout(url, timeoutMs = 5000, maxBytes = MAX_FETCH_BYTES) {
+  const initialUrl = new URL(url);
+  if (initialUrl.origin !== ALLOWED_FETCH_ORIGIN) {
+    throw new Error('Disallowed origin');
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
+    const res = await fetch(initialUrl.href, {
       signal: controller.signal,
-      headers: { 'User-Agent': 'antigravity-periodic-splash/1.4.0' }
+      redirect: 'follow',
+      headers: { 'User-Agent': 'antigravity-periodic-splash/1.4.1' }
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.text();
+    if (res.url) {
+      const finalUrl = new URL(res.url);
+      if (finalUrl.origin !== ALLOWED_FETCH_ORIGIN) {
+        throw new Error('Redirected to disallowed origin');
+      }
+    }
+    const lenHdr = res.headers && typeof res.headers.get === 'function'
+      ? Number(res.headers.get('content-length') || 0)
+      : 0;
+    if (Number.isFinite(lenHdr) && lenHdr > maxBytes) {
+      throw new Error('Response exceeded size limit');
+    }
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      const chunks = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new Error('Response exceeded size limit');
+        }
+        chunks.push(Buffer.from(value));
+      }
+      return Buffer.concat(chunks).toString('utf8');
+    }
+    if (typeof res.arrayBuffer === 'function') {
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.byteLength > maxBytes) throw new Error('Response exceeded size limit');
+      return buf.toString('utf8');
+    }
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new Error('Response exceeded size limit');
+    }
+    return text;
   } finally {
     clearTimeout(timer);
   }
+}
+
+function resolveAgyCandidates() {
+  const candidates = [];
+  const seen = new Set();
+  const addIfExists = (p) => {
+    if (!p || !path.isAbsolute(p)) return;
+    const key = process.platform === 'win32' ? p.toLowerCase() : p;
+    if (seen.has(key)) return;
+    try {
+      if (fs.statSync(p).isFile()) {
+        seen.add(key);
+        candidates.push(p);
+      }
+    } catch {}
+  };
+
+  if (process.platform === 'win32') {
+    if (process.env.LOCALAPPDATA) {
+      addIfExists(path.join(process.env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe'));
+    }
+    const rawPath = process.env.PATH !== undefined ? process.env.PATH : (process.env.Path || '');
+    for (const entry of String(rawPath).split(';')) {
+      const trimmed = entry.trim().replace(/^"|"$/g, '');
+      if (!trimmed || !path.isAbsolute(trimmed)) continue;
+      addIfExists(path.join(trimmed, 'agy.exe'));
+    }
+  } else {
+    for (const entry of String(process.env.PATH || '').split(':')) {
+      const trimmed = entry.trim();
+      if (!trimmed || !path.isAbsolute(trimmed)) continue;
+      addIfExists(path.join(trimmed, 'agy'));
+    }
+  }
+  return candidates;
 }
 
 function execFileAsync(bin, args, timeoutMs) {
@@ -475,7 +707,7 @@ function execFileAsync(bin, args, timeoutMs) {
     execFile(
       bin,
       args,
-      { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 },
+      { cwd: os.tmpdir(), timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 },
       (err, stdout) => {
         if (err) reject(err);
         else resolve(String(stdout || ''));
@@ -485,7 +717,7 @@ function execFileAsync(bin, args, timeoutMs) {
 }
 
 export async function queryAgyModelsCli(timeoutMs = 12000) {
-  const candidates = process.platform === 'win32' ? ['agy.exe', 'agy'] : ['agy'];
+  const candidates = resolveAgyCandidates();
   let lastErr = null;
   let anyExecuted = false;
   for (const bin of candidates) {
@@ -600,7 +832,19 @@ function parseCliArgs(argv) {
   return opts;
 }
 
-const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === __filename;
+function checkIsEntrypoint() {
+  if (!process.argv[1]) return false;
+  try {
+    const argvReal = fs.realpathSync(process.argv[1]);
+    const selfReal = fs.realpathSync(__filename);
+    return process.platform === 'win32'
+      ? argvReal.toLowerCase() === selfReal.toLowerCase()
+      : argvReal === selfReal;
+  } catch {
+    return false;
+  }
+}
+const isEntrypoint = checkIsEntrypoint();
 if (isEntrypoint) {
   const opts = parseCliArgs(process.argv.slice(2));
   syncModels(opts)

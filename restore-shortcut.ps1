@@ -5,6 +5,18 @@ $BackupPath = Join-Path $SplashDir 'backup-shortcuts.json'
 $AgyExe     = Join-Path $env:LOCALAPPDATA 'Programs\antigravity\Antigravity.exe'
 
 $wsh = New-Object -ComObject WScript.Shell
+$desktopDir = if ($env:ANTIGRAVITY_SPLASH_TEST_DESKTOP_DIR) { $env:ANTIGRAVITY_SPLASH_TEST_DESKTOP_DIR } else { [Environment]::GetFolderPath('DesktopDirectory') }
+if (-not $desktopDir) { $desktopDir = Join-Path $env:USERPROFILE 'Desktop' }
+$programsDir = if ($env:ANTIGRAVITY_SPLASH_TEST_PROGRAMS_DIR) { $env:ANTIGRAVITY_SPLASH_TEST_PROGRAMS_DIR } else { [Environment]::GetFolderPath('Programs') }
+if (-not $programsDir) { $programsDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs' }
+$AllowedShortcuts = @(
+  (Join-Path $desktopDir 'Antigravity.lnk'),
+  (Join-Path $programsDir 'Antigravity.lnk')
+)
+$AllowedSet = @{}
+foreach ($p in $AllowedShortcuts) {
+  $AllowedSet[[System.IO.Path]::GetFullPath($p).ToLowerInvariant()] = $p
+}
 
 if (Test-Path -LiteralPath $BackupPath) {
   $entries = Get-Content -LiteralPath $BackupPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -15,21 +27,34 @@ if (Test-Path -LiteralPath $BackupPath) {
     exit $LASTEXITCODE
   }
   foreach ($e in $entries) {
-    $sc = $wsh.CreateShortcut($e.Path)
-    $sc.TargetPath       = if ($e.TargetPath -and ($e.TargetPath -notmatch 'wscript\.exe$')) { $e.TargetPath } else { $AgyExe }
-    $sc.Arguments        = if ($e.Arguments) { $e.Arguments } else { '--remote-debugging-port=0' }
-    $sc.WorkingDirectory = if ($e.WorkingDirectory) { $e.WorkingDirectory } else { Split-Path -Parent $AgyExe }
-    $sc.IconLocation     = if ($e.IconLocation) { $e.IconLocation } else { "$AgyExe,0" }
-    $sc.Description      = if ($e.Description) { $e.Description } else { 'Antigravity' }
+    $normPath = [System.IO.Path]::GetFullPath([string]$e.Path).ToLowerInvariant()
+    if (-not $AllowedSet.ContainsKey($normPath)) {
+      Write-Warning "Skipping unexpected shortcut path in backup: $($e.Path)"
+      continue
+    }
+    $safeShortcutPath = $AllowedSet[$normPath]
+    $safeTarget = $AgyExe
+    if ($e.TargetPath) {
+      $candTarget = [string]$e.TargetPath
+      if (($candTarget -notmatch 'wscript\.exe$') -and ($candTarget -match 'Antigravity\.exe$') -and (Test-Path -LiteralPath $candTarget)) {
+        $safeTarget = $candTarget
+      }
+    }
+    $safeWorkDir = Split-Path -Parent $safeTarget
+    if ($e.WorkingDirectory -and (Test-Path -LiteralPath ([string]$e.WorkingDirectory))) {
+      $safeWorkDir = [string]$e.WorkingDirectory
+    }
+    $sc = $wsh.CreateShortcut($safeShortcutPath)
+    $sc.TargetPath       = $safeTarget
+    $sc.Arguments        = if ($e.Arguments) { [string]$e.Arguments } else { '--remote-debugging-port=0' }
+    $sc.WorkingDirectory = $safeWorkDir
+    $sc.IconLocation     = if ($e.IconLocation -and ([string]$e.IconLocation -match '^(\s*,0|.*Antigravity\.exe,\d+)$')) { [string]$e.IconLocation } else { "$safeTarget,0" }
+    $sc.Description      = if ($e.Description) { [string]$e.Description } else { 'Antigravity' }
     $sc.Save()
-    Write-Output "Restored: $($e.Path) -> $($sc.TargetPath)"
+    Write-Output "Restored: $safeShortcutPath -> $($sc.TargetPath)"
   }
 } else {
-  $desktopDir = if ($env:ANTIGRAVITY_SPLASH_TEST_DESKTOP_DIR) { $env:ANTIGRAVITY_SPLASH_TEST_DESKTOP_DIR } else { [Environment]::GetFolderPath('DesktopDirectory') }
-  if (-not $desktopDir) { $desktopDir = Join-Path $env:USERPROFILE 'Desktop' }
-  $programsDir = if ($env:ANTIGRAVITY_SPLASH_TEST_PROGRAMS_DIR) { $env:ANTIGRAVITY_SPLASH_TEST_PROGRAMS_DIR } else { [Environment]::GetFolderPath('Programs') }
-  if (-not $programsDir) { $programsDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs' }
-  foreach ($lnk in @((Join-Path $desktopDir 'Antigravity.lnk'), (Join-Path $programsDir 'Antigravity.lnk'))) {
+  foreach ($lnk in $AllowedShortcuts) {
     if (Test-Path -LiteralPath $lnk) {
       $sc = $wsh.CreateShortcut($lnk)
       $sc.TargetPath       = $AgyExe

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.1 — 2026-12-20
+
+### Security & Windows junction hardening
+
+- Removed all `Function(...)` dynamic code evaluation from `model-sync.mjs` and `studio-server.mjs`; config loading now uses a strict balanced-object extractor + non-evaluating JSON conversion (`parseConfigObjectSafe`).
+- Fixed `model-sync.mjs` CLI entrypoint detection to compare `fs.realpathSync(...)` (case-insensitive on Windows) so background and install-time sync execute reliably when `~/.gemini` is a Windows junction/symlink.
+- Restricted `launch-antigravity.vbs` to an explicit boolean switch allowlist (`-SplashOnly`, `-Sound`, `-TrueFullscreen`, `-DryRun`), eliminating VB double-quote argument escaping risks.
+- Hardened `fetchWithTimeout` (strict `https://antigravity.google` origin check including redirects + 2 MB response size cap) and `queryAgyModelsCli` (absolute executable resolution + safe `os.tmpdir()` `cwd`).
+- Hardened `studio-server.mjs`: added `Content-Security-Policy` (HTML), `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: no-referrer`, `fs.realpathSync` symlink containment guard, IPv6 `[::1]` loopback support, `Referer` check, plain-object JSON check, upfront `Content-Length` `413` rejection, `req.resume()` drain on model POST endpoints, and removed absolute `file` path & raw internal error leaks.
+- Hardened `restore-shortcut.ps1` to allowlist expected Desktop/Programs `Antigravity.lnk` paths and validate restored `Antigravity.exe` targets / icon locations.
+
 ## 1.4.0 — 2026-12-20
 
 ### Model discovery & cache integrity

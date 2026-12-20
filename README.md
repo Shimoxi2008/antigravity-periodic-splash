@@ -1,6 +1,6 @@
 # Antigravity Periodic Splash
 
-克制、精密、以 60fps 为目标的横屏 16:9 **Google Antigravity** 原生启动动画插件（`v1.4.0`）。采用非侵入式预启动包装器架构（不修改 `Antigravity.exe`、不向应用注入 CDP、无常驻 Sidecar 守护进程）：双击桌面图标时**纯无边框动画先于主窗口铺开**，后台拉起 `Antigravity.exe`，播完（或按 `Esc` 跳过）露出主界面。
+克制、精密、以 60fps 为目标的横屏 16:9 **Google Antigravity** 原生启动动画插件（`v1.4.1`）。采用非侵入式预启动包装器架构（不修改 `Antigravity.exe`、不向应用注入 CDP、无常驻 Sidecar 守护进程）：双击桌面图标时**纯无边框动画先于主窗口铺开**，后台拉起 `Antigravity.exe`，播完（或按 `Esc` 跳过）露出主界面。
 
 ## 动画预演
 

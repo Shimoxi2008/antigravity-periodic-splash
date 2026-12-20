@@ -54,8 +54,10 @@ try {
   const originalFetch = globalThis.fetch;
   const originalPath = process.env.PATH;
   const originalPathUpper = process.env.Path;
+  const originalLocalAppData = process.env.LOCALAPPDATA;
   try {
     process.env.PATH = '';
+    process.env.LOCALAPPDATA = '';
     if (originalPathUpper !== undefined) process.env.Path = '';
     globalThis.fetch = async () => { throw new Error('offline test'); };
     const firstDir = tempDir('ags-cache-offline-first-');
@@ -105,6 +107,7 @@ try {
   } finally {
     globalThis.fetch = originalFetch;
     process.env.PATH = originalPath;
+    if (originalLocalAppData !== undefined) process.env.LOCALAPPDATA = originalLocalAppData;
     if (originalPathUpper !== undefined) process.env.Path = originalPathUpper;
   }
 
@@ -197,6 +200,12 @@ try {
     const models = await request('GET', '/api/models', baseHeaders);
     assert.equal(models.status, 200);
     assert.deepEqual(JSON.parse(models.body).models.allZ, [1, 2, 6, 10, 18]);
+    assert.equal('file' in JSON.parse(saved.body), false, 'must not leak absolute config file path');
+    const htmlRes = await request('GET', '/studio.html');
+    assert.equal(htmlRes.headers['x-content-type-options'], 'nosniff');
+    assert.equal(htmlRes.headers['x-frame-options'], 'SAMEORIGIN');
+    assert.equal(htmlRes.headers['referrer-policy'], 'no-referrer');
+    assert.ok(htmlRes.headers['content-security-policy'], 'HTML must include CSP header');
     const ack = await request('POST', '/api/models/ack-new', baseHeaders, '');
     assert.equal(ack.status, 200);
     const ackModels = JSON.parse(ack.body).models;
@@ -207,6 +216,67 @@ try {
     child.kill();
     await new Promise((resolve) => { if (child.exitCode !== null) resolve(); else { child.once('exit', resolve); setTimeout(resolve, 1500); } });
   }
+  // ---- v1.4.1 security regression checks ----
+  const modelSyncSrc = fs.readFileSync(path.join(ROOT, 'model-sync.mjs'), 'utf8');
+  const studioSrvSrc = fs.readFileSync(path.join(ROOT, 'studio-server.mjs'), 'utf8');
+  for (const [name, src] of [['model-sync.mjs', modelSyncSrc], ['studio-server.mjs', studioSrvSrc]]) {
+    assert.ok(!/\bFunction\s*\(/.test(src), `${name} must not use Function()`);
+    assert.ok(!/\beval\s*\(/.test(src), `${name} must not use eval()`);
+  }
+  assert.ok(modelSyncSrc.includes('fs.realpathSync(process.argv[1])'), 'model-sync.mjs must resolve junctions for entrypoint');
+  const vbsSrc = fs.readFileSync(path.join(ROOT, 'launch-antigravity.vbs'), 'utf8');
+  assert.ok(vbsSrc.includes('lowerArg = "-splashonly"'), 'VBS must allowlist safe switches');
+  assert.ok(!vbsSrc.includes('WScript.Arguments(i), """"'), 'VBS must not forward arbitrary quoted args');
+  const restoreSrc = fs.readFileSync(path.join(ROOT, 'restore-shortcut.ps1'), 'utf8');
+  assert.ok(restoreSrc.includes('AllowedSet.ContainsKey') && restoreSrc.includes('Antigravity\\.exe$'), 'restore-shortcut.ps1 must validate paths and target');
+
+  const safeCfg = ModelSync.parseConfigObjectSafe(`
+    // user config
+    window.ANTIGRAVITY_PERIODIC_SPLASH_CONFIG = {
+      sound: true,
+      logoFinish: 'gemini', /* block */
+      modelScope: 'account',
+      customModelZ: [1, 2, 6, 10, 18],
+    };
+  `);
+  assert.equal(safeCfg.sound, true);
+  assert.equal(safeCfg.logoFinish, 'gemini');
+  assert.equal(safeCfg.modelScope, 'account');
+  assert.deepEqual(safeCfg.customModelZ, [1, 2, 6, 10, 18]);
+
+  globalThis.__SPLASH_SECURITY_FLAG = false;
+  const evilCfg = ModelSync.parseConfigObjectSafe(
+    'window.ANTIGRAVITY_PERIODIC_SPLASH_CONFIG = (() => { globalThis.__SPLASH_SECURITY_FLAG = true; return { sound: true }; })();'
+  );
+  assert.equal(globalThis.__SPLASH_SECURITY_FLAG, false, 'parseConfigObjectSafe must never execute JS');
+  assert.deepEqual(evilCfg, {});
+  delete globalThis.__SPLASH_SECURITY_FLAG;
+
+  // fetchWithTimeout must block oversized bodies & cross-origin redirects
+  const prevFetch2 = globalThis.fetch;
+  const prevLad = process.env.LOCALAPPDATA;
+  const prevP1 = process.env.PATH;
+  const prevP2 = process.env.Path;
+  try {
+    process.env.LOCALAPPDATA = '';
+    process.env.PATH = '';
+    if (prevP2 !== undefined) process.env.Path = '';
+    globalThis.fetch = async () => ({ ok: true, url: 'https://evil.example/payload', headers: { get: () => null }, text: async () => '' });
+    const redirDir = tempDir('ags-redir-');
+    ModelSync.writeCachedModels(redirDir, ModelSync.buildBaselineCache('all'));
+    const redirRes = await ModelSync.syncModels({ rootDir: redirDir, force: true, scope: 'all' });
+    assert.equal(redirRes.updatedAt, '', 'off-origin redirect must be rejected');
+
+    globalThis.fetch = async () => ({ ok: true, url: 'https://antigravity.google/docs/models.md', headers: { get: () => String(3 * 1024 * 1024) }, text: async () => 'x' });
+    const bigRes = await ModelSync.syncModels({ rootDir: redirDir, force: true, scope: 'all' });
+    assert.equal(bigRes.updatedAt, '', 'oversized response must be rejected');
+  } finally {
+    globalThis.fetch = prevFetch2;
+    if (prevLad !== undefined) process.env.LOCALAPPDATA = prevLad;
+    process.env.PATH = prevP1;
+    if (prevP2 !== undefined) process.env.Path = prevP2;
+  }
+
   console.log('[hardening] studio origin/static/error-boundary regression PASS');
   console.log('[hardening] ALL PASS');
 } finally {

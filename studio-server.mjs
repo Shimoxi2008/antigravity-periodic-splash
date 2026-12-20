@@ -16,14 +16,27 @@ import {
   syncModels,
   acknowledgeNewModels,
   atomicWriteText,
-  extractAssignedObject
+  readSplashConfig
 } from './model-sync.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_REAL = fs.realpathSync(ROOT);
 const CONFIG_PATH = path.join(ROOT, 'splash-config.js');
-const PORT = Number(process.env.PORT) || 4193;
+const rawPort = Number(process.env.PORT);
+const PORT = (Number.isInteger(rawPort) && rawPort >= 0 && rawPort <= 65535) ? rawPort : 4193;
 const STUDIO_HEADER = 'x-splash-studio';
 const MAX_BODY_BYTES = 32768;
+const HTML_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "frame-ancestors 'self'",
+  "form-action 'none'"
+].join('; ');
 
 const DEFAULTS = {
   sound: false,
@@ -95,15 +108,7 @@ function normalize(input) {
 }
 
 function readConfig() {
-  try {
-    const raw = fs.readFileSync(CONFIG_PATH, 'utf8');
-    const literal = extractAssignedObject(raw, 'ANTIGRAVITY_PERIODIC_SPLASH_CONFIG');
-    if (!literal) return { ...DEFAULTS };
-    const parsed = Function('"use strict"; return (' + literal + ')')();
-    return normalize(parsed);
-  } catch {
-    return { ...DEFAULTS };
-  }
+  return normalize(readSplashConfig(ROOT));
 }
 
 function writeConfig(cfg) {
@@ -118,37 +123,48 @@ function writeConfig(cfg) {
   return clean;
 }
 
-function sendJson(res, status, payload) {
+function sendJson(res, status, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
-    'Content-Length': Buffer.byteLength(body)
+    'X-Frame-Options': 'SAMEORIGIN',
+    'Referrer-Policy': 'no-referrer',
+    'Content-Length': Buffer.byteLength(body),
+    ...extraHeaders
   });
   res.end(body);
 }
 
-function allowedHost(hostHeader) {
-  const value = String(hostHeader || '').toLowerCase();
-  return value === `127.0.0.1:${PORT}` || value === `localhost:${PORT}`;
+function activeListenPort() {
+  const addr = server.address();
+  return (addr && typeof addr === 'object') ? addr.port : PORT;
 }
 
-function allowedOrigin(originHeader) {
+function allowedHost(hostHeader, activePort) {
+  const value = String(hostHeader || '').trim().toLowerCase();
+  return value === `127.0.0.1:${activePort}`
+    || value === `localhost:${activePort}`
+    || value === `[::1]:${activePort}`;
+}
+
+function allowedOrigin(originHeader, activePort) {
   if (!originHeader) return true;
   try {
     const origin = new URL(String(originHeader));
-    return origin.protocol === 'http:' && Number(origin.port || 80) === PORT
-      && (origin.hostname === '127.0.0.1' || origin.hostname === 'localhost');
+    return origin.protocol === 'http:' && Number(origin.port || 80) === activePort
+      && (origin.hostname === '127.0.0.1' || origin.hostname === 'localhost' || origin.hostname === '[::1]');
   } catch {
     return false;
   }
 }
 
-function authorizedApiRequest(req) {
-  if (!allowedHost(req.headers.host)) return false;
+function authorizedApiRequest(req, activePort) {
+  if (!allowedHost(req.headers.host, activePort)) return false;
   if (req.headers[STUDIO_HEADER] !== '1') return false;
-  if (!allowedOrigin(req.headers.origin)) return false;
+  if (!allowedOrigin(req.headers.origin, activePort)) return false;
+  if (!allowedOrigin(req.headers.referer, activePort)) return false;
   const site = req.headers['sec-fetch-site'];
   if (site && site !== 'same-origin' && site !== 'none') return false;
   return true;
@@ -162,20 +178,27 @@ function syncModelsSingleFlight(rootDir, scope) {
   return modelSyncFlight;
 }
 
-function handleApi(req, res, urlPath) {
-  if (!authorizedApiRequest(req)) {
+function handleApi(req, res, urlPath, activePort) {
+  if (!authorizedApiRequest(req, activePort)) {
     sendJson(res, 403, { ok: false, error: 'studio origin/header check failed' });
     return;
   }
   if (urlPath === '/api/config') {
     if (req.method === 'GET') {
-      sendJson(res, 200, { ok: true, config: readConfig(), defaults: DEFAULTS, file: CONFIG_PATH });
+      sendJson(res, 200, { ok: true, config: readConfig(), defaults: DEFAULTS });
       return;
     }
     if (req.method === 'POST') {
       const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
       if (type !== 'application/json') {
         sendJson(res, 415, { ok: false, error: 'Content-Type must be application/json' });
+        return;
+      }
+      const contentLen = Number(req.headers['content-length'] || 0);
+      if (Number.isFinite(contentLen) && contentLen > MAX_BODY_BYTES) {
+        sendJson(res, 413, { ok: false, error: 'request body too large' }, { Connection: 'close' });
+        req.pause();
+        res.once('finish', () => req.destroy());
         return;
       }
       let raw = '';
@@ -188,15 +211,22 @@ function handleApi(req, res, urlPath) {
         raw += chunk.toString('utf8');
       });
       req.on('end', () => {
-        if (tooLarge) { sendJson(res, 413, { ok: false, error: 'request body too large' }); return; }
+        if (tooLarge) { sendJson(res, 413, { ok: false, error: 'request body too large' }, { Connection: 'close' }); return; }
         try {
           const payload = raw ? JSON.parse(raw) : {};
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            sendJson(res, 400, { ok: false, error: 'expected JSON object' });
+            return;
+          }
+          const patch = (payload.patch && typeof payload.patch === 'object' && !Array.isArray(payload.patch))
+            ? payload.patch
+            : payload;
           const saved = payload.action === 'reset'
             ? writeConfig(DEFAULTS)
-            : writeConfig({ ...readConfig(), ...(payload.patch || payload) });
-          sendJson(res, 200, { ok: true, config: saved, defaults: DEFAULTS, file: CONFIG_PATH });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: String(err && err.message ? err.message : err) });
+            : writeConfig({ ...readConfig(), ...patch });
+          sendJson(res, 200, { ok: true, config: saved, defaults: DEFAULTS });
+        } catch {
+          sendJson(res, 400, { ok: false, error: 'invalid JSON payload' });
         }
       });
       req.on('error', () => { if (!res.headersSent) sendJson(res, 400, { ok: false, error: 'request body interrupted' }); });
@@ -212,6 +242,7 @@ function handleApi(req, res, urlPath) {
   }
 
   if (urlPath === '/api/models/sync' && req.method === 'POST') {
+    req.resume();
     const cfg = readConfig();
     if (cfg.modelScope === 'manual') {
       sendJson(res, 200, { ok: true, models: readCachedModels(ROOT), skipped: 'manual' });
@@ -219,13 +250,14 @@ function handleApi(req, res, urlPath) {
     }
     syncModelsSingleFlight(ROOT, cfg.modelScope === 'account' ? 'account' : 'all')
       .then((models) => sendJson(res, 200, { ok: true, models }))
-      .catch((err) => sendJson(res, 500, { ok: false, error: String(err && err.message ? err.message : err) }));
+      .catch(() => sendJson(res, 500, { ok: false, error: 'model sync failed' }));
     return;
   }
 
   if (urlPath === '/api/models/ack-new' && req.method === 'POST') {
+    req.resume();
     try { sendJson(res, 200, { ok: true, models: acknowledgeNewModels(ROOT) }); }
-    catch (err) { sendJson(res, 500, { ok: false, error: String(err && err.message ? err.message : err) }); }
+    catch { sendJson(res, 500, { ok: false, error: 'failed to acknowledge new models' }); }
     return;
   }
 
@@ -234,41 +266,63 @@ function handleApi(req, res, urlPath) {
 
 function handleStatic(req, res, urlPath) {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
-    res.writeHead(405, { Allow: 'GET, HEAD' });
+    res.writeHead(405, { Allow: 'GET, HEAD', 'X-Content-Type-Options': 'nosniff' });
     res.end('Method not allowed');
     return;
   }
   if (urlPath.includes('\0') || urlPath.includes('\\') || urlPath.includes('..')) {
-    res.writeHead(400);
+    res.writeHead(400, { 'X-Content-Type-Options': 'nosniff' });
     res.end('Bad request');
     return;
   }
   const rel = urlPath === '/' ? 'studio.html' : urlPath.replace(/^\/+/, '');
   if (!STATIC_FILES.has(rel)) {
-    res.writeHead(404);
+    res.writeHead(404, { 'X-Content-Type-Options': 'nosniff' });
     res.end('Not found');
     return;
   }
-  const filePath = path.join(ROOT, ...rel.split('/'));
-  fs.readFile(filePath, (err, data) => {
+  const filePath = path.join(ROOT_REAL, ...rel.split('/'));
+  let realPath;
+  try {
+    realPath = fs.realpathSync(filePath);
+  } catch {
+    res.writeHead(404, { 'X-Content-Type-Options': 'nosniff' });
+    res.end('Not found');
+    return;
+  }
+  const insideRoot = process.platform === 'win32'
+    ? realPath.toLowerCase().startsWith(ROOT_REAL.toLowerCase() + path.sep)
+    : realPath.startsWith(ROOT_REAL + path.sep);
+  if (!insideRoot) {
+    res.writeHead(403, { 'X-Content-Type-Options': 'nosniff' });
+    res.end('Forbidden');
+    return;
+  }
+  fs.readFile(realPath, (err, data) => {
     if (err) {
-      res.writeHead(404);
+      res.writeHead(404, { 'X-Content-Type-Options': 'nosniff' });
       res.end('Not found');
       return;
     }
-    res.writeHead(200, {
-      'Content-Type': MIME[path.extname(filePath)] || 'application/octet-stream',
+    const ext = path.extname(realPath).toLowerCase();
+    const headers = {
+      'Content-Type': MIME[ext] || 'application/octet-stream',
       'Cache-Control': 'no-store',
-      'X-Content-Type-Options': 'nosniff'
-    });
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'SAMEORIGIN',
+      'Referrer-Policy': 'no-referrer'
+    };
+    if (ext === '.html') headers['Content-Security-Policy'] = HTML_CSP;
+    res.writeHead(200, headers);
     res.end(req.method === 'HEAD' ? undefined : data);
   });
 }
 
 const server = http.createServer((req, res) => {
   try {
-    if (!allowedHost(req.headers.host)) {
-      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+    const activePort = activeListenPort();
+    if (!allowedHost(req.headers.host, activePort)) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
       res.end('Loopback Host required');
       return;
     }
@@ -278,18 +332,18 @@ const server = http.createServer((req, res) => {
       if (rawTarget.includes('\0')) throw new Error('NUL in request target');
       urlPath = decodeURIComponent(rawTarget);
     } catch {
-      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
       res.end('Malformed request path');
       return;
     }
     if (urlPath.startsWith('/api/')) {
-      handleApi(req, res, urlPath);
+      handleApi(req, res, urlPath, activePort);
       return;
     }
     handleStatic(req, res, urlPath);
-  } catch (err) {
+  } catch {
     if (!res.headersSent) {
-      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
       res.end('Bad request');
     } else {
       try { res.end(); } catch {}
@@ -298,5 +352,5 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`Antigravity Periodic Splash Studio: http://127.0.0.1:${PORT}/studio.html`);
+  console.log(`Antigravity Periodic Splash Studio: http://127.0.0.1:${activeListenPort()}/studio.html`);
 });
